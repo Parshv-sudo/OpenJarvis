@@ -12,57 +12,24 @@ from openjarvis.engine._base import InferenceEngine
 
 logger = logging.getLogger(__name__)
 
-# Map registry keys to config host attribute (None = no host arg)
+# Map local registry keys to config host attribute (None = no host arg)
 _HOST_MAP: Dict[str, str | None] = {
     "ollama": "ollama_host",
-    "vllm": "vllm_host",
     "llamacpp": "llamacpp_host",
+    "vllm": "vllm_host",
     "sglang": "sglang_host",
     "mlx": "mlx_host",
     "lmstudio": "lmstudio_host",
     "exo": "exo_host",
     "nexa": "nexa_host",
     "uzu": "uzu_host",
-    "apple_fm": "apple_fm_host",
     "lemonade": "lemonade_host",
-    "cloud": None,
-    "litellm": None,
-    "gemma_cpp": None,
-    # In-process: drives the Apple FM SDK directly, so there is no host.
-    "afm": None,
 }
 
 
 def _make_engine(key: str, config: JarvisConfig) -> InferenceEngine:
-    """Instantiate a registered engine with the appropriate config host."""
+    """Instantiate a registered local engine with the appropriate config host."""
     cls = EngineRegistry.get(key)
-
-    # LiteLLM cannot enumerate every model supported by every provider.  Its
-    # list_models() contract therefore advertises the configured default
-    # model, which must be supplied when discovery constructs the engine.
-    if key == "litellm":
-        return cls(default_model=config.intelligence.default_model or None)
-
-    # gemma_cpp: pass config fields instead of host
-    if key == "gemma_cpp":
-        cfg = config.engine.gemma_cpp
-        return cls(
-            model_path=cfg.model_path or None,
-            tokenizer_path=cfg.tokenizer_path or None,
-            model_type=cfg.model_type or None,
-            num_threads=cfg.num_threads,
-        )
-
-    # afm: in-process engine, configured by behaviour rather than a host
-    if key == "afm":
-        cfg = config.engine.afm
-        return cls(
-            instructions=cfg.instructions,
-            use_case=cfg.use_case,
-            guardrails=cfg.guardrails,
-            sampling=cfg.sampling,
-        )
-
     host_attr = _HOST_MAP.get(key)
     if host_attr is not None:
         host = getattr(config.engine, host_attr, None)
@@ -72,51 +39,8 @@ def _make_engine(key: str, config: JarvisConfig) -> InferenceEngine:
 
 
 def _maybe_register_mining_sidecar_engine() -> None:
-    """If a mining sidecar exists with a ``vllm_endpoint``, register a derived
-    vLLM engine class pointing at it.  Idempotent.  Quiet on error.
-
-    The trigger is the *shape* of the sidecar (presence of ``vllm_endpoint``),
-    not the value of its ``provider`` field — this leaves room for future
-    non-engine-replacing providers (e.g., a hypothetical cpu-pearl) whose
-    sidecars don't include ``vllm_endpoint``.
-    """
-    try:
-        from openjarvis.mining import Sidecar
-        from openjarvis.mining._constants import SIDECAR_PATH
-    except ImportError:
-        return
-
-    if EngineRegistry.contains("vllm-pearl-mining"):
-        return  # idempotent
-
-    payload = Sidecar.read(SIDECAR_PATH)
-    if payload is None:
-        return
-
-    endpoint = payload.get("vllm_endpoint")
-    model = payload.get("model")
-    if not endpoint or not model:
-        return  # data-driven gate: no vllm_endpoint → don't register
-
-    from openjarvis.engine._openai_compat import _OpenAICompatibleEngine
-
-    # Strip a trailing "/v1" path segment so _default_host is the bare
-    # base URL and _api_prefix="/v1" combines correctly in request paths.
-    api_prefix = "/v1"
-    base_url = endpoint.rstrip("/")
-    if base_url.endswith(api_prefix):
-        base_url = base_url[: -len(api_prefix)]
-
-    _cls = type(
-        "VllmPearlMiningEngine",
-        (_OpenAICompatibleEngine,),
-        {
-            "engine_id": "vllm-pearl-mining",
-            "_default_host": base_url,
-            "_api_prefix": api_prefix,
-        },
-    )
-    EngineRegistry.register_value("vllm-pearl-mining", _cls)
+    """Mining is removed in this local-only build."""
+    return None
 
 
 def discover_engines(config: JarvisConfig) -> List[Tuple[str, InferenceEngine]]:
@@ -231,33 +155,18 @@ def get_engine(
     candidates = [
         (key, engine)
         for key, engine in discover_engines(config)
-        if key != default_key and (model is None or engine.can_serve(model))
+        if key != default_key
+        and not bool(getattr(engine, "is_cloud", False))
+        and (model is None or engine.can_serve(model))
     ]
     if not candidates:
         return None
 
-    chosen: Tuple[str, InferenceEngine] | None = None
-    if default_is_cloud is not None:
-        chosen = next(
-            (
-                candidate
-                for candidate in candidates
-                if bool(getattr(candidate[1], "is_cloud", False)) == default_is_cloud
-            ),
-            None,
-        )
-    chosen = chosen or candidates[0]
-    chosen_is_cloud = bool(getattr(chosen[1], "is_cloud", False))
-    boundary = (
-        " across the local/cloud boundary"
-        if (default_is_cloud is not None and chosen_is_cloud != default_is_cloud)
-        else ""
-    )
+    chosen = candidates[0]
     logger.warning(
-        "Default engine %r is unavailable; using %r%s",
+        "Default local engine %r is unavailable; using local fallback %r",
         default_key,
         chosen[0],
-        boundary,
     )
     return chosen
 

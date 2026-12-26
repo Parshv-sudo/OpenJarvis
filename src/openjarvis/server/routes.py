@@ -536,24 +536,9 @@ def _local_engine_advertises(
 
 
 def _uses_direct_cloud_router(engine: Any, model: str) -> bool:
-    """Whether *model* should bypass the configured engine for direct cloud."""
-    from openjarvis.server.cloud_router import get_provider, is_cloud_model
-
-    if not is_cloud_model(model):
-        return False
-    engine_key = _engine_key_for_model(engine, model)
-    if engine_key == "litellm":
-        return False
-    if engine_key == "nim":
-        # Bare org/model IDs belong to the configured NIM backend. Explicit
-        # cloud-provider namespaces and native cloud IDs retain their route.
-        # Do not make a blocking model-list HTTP request on every chat turn.
-        provider = get_provider(model)
-        return "/" not in model or model.startswith(f"{provider}/")
-    provider = get_provider(model)
-    if model.startswith(f"{provider}/"):
-        return True
-    return not _local_engine_advertises(engine, model)
+    """Cloud routing is permanently disabled in this local-only build."""
+    del engine, model
+    return False
 
 
 def _handle_direct(
@@ -1037,8 +1022,6 @@ async def _handle_stream(
     """
     import time
 
-    from openjarvis.server.cloud_router import stream_cloud, stream_local
-
     messages = _to_messages(req.messages)
     messages = _ensure_identity_prompt(messages, app_config)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
@@ -1050,12 +1033,8 @@ async def _handle_stream(
             query_text = _m.content
             break
 
-    # Route directly to the right backend — bypasses engine routing entirely
-    # so broken MultiEngine state can never misdirect requests.
-    use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
-    telemetry_engine = (
-        "cloud" if use_cloud else (_engine_key_for_model(engine, model) or "ollama")
-    )
+    # Local-only build: always stream from the configured local engine.
+    telemetry_engine = _engine_key_for_model(engine, model) or "ollama"
 
     async def generate():
         started_at = time.time()
@@ -1076,45 +1055,12 @@ async def _handle_stream(
         yield f"data: {first_chunk.model_dump_json()}\n\n"
 
         try:
-            # Cloud models → direct cloud API (reads keys from disk).
-            # Local models → engine.stream() first so mock engines work in
-            # tests.  Fall back to stream_local() only when the engine would
-            # mis-route the request to a cloud backend (MultiEngine routing
-            # confusion), which is detected by checking the routed engine's
-            # is_cloud attribute.
-            if use_cloud:
-                token_iter = stream_cloud(
-                    model, messages, req.temperature, req.max_tokens
-                )
-            else:
-                # Use engine.stream() by default (preserves mock-engine
-                # compatibility in tests).  Only fall back to stream_local()
-                # when a real MultiEngine would mis-route the local model to a
-                # cloud backend — detected via isinstance so mocks are not
-                # accidentally matched.
-                _use_local_fallback = False
-                try:
-                    from openjarvis.engine.multi import MultiEngine
-
-                    _inner = getattr(engine, "_inner", engine)
-                    if isinstance(_inner, MultiEngine):
-                        _routed = _inner._engine_for(model)
-                        if _routed is not None and getattr(_routed, "is_cloud", False):
-                            _use_local_fallback = True
-                except Exception:
-                    pass
-                if _use_local_fallback:
-                    actual_telemetry_engine = "ollama"
-                    token_iter = stream_local(
-                        model, messages, req.temperature, req.max_tokens
-                    )
-                else:
-                    token_iter = engine.stream(
-                        messages,
-                        model=model,
-                        temperature=req.temperature,
-                        max_tokens=req.max_tokens,
-                    )
+            token_iter = engine.stream(
+                messages,
+                model=model,
+                temperature=req.temperature,
+                max_tokens=req.max_tokens,
+            )
             async for token in token_iter:
                 full_content += token
                 chunk = ChatCompletionChunk(
@@ -1213,30 +1159,9 @@ async def _handle_stream(
 
 @router.get("/v1/models")
 async def list_models(request: Request) -> ModelListResponse:
-    """List selectable engine models for the installed-model picker.
-
-    Direct cloud models live in the Cloud Models tab. Models advertised by a
-    configured LiteLLM engine remain here because LiteLLM owns their routing
-    and may use provider-qualified IDs that resemble OpenRouter IDs.
-    """
-    from openjarvis.server.cloud_router import is_cloud_model, list_local_models
-
-    # Prefer engine.list_models() so mock engines work in tests.
-    # Filter out direct-cloud model IDs that may appear via MultiEngine, but
-    # retain provider-qualified IDs owned by configured engines like LiteLLM or NIM.
-    # Fall back to direct Ollama query only when the engine returns nothing.
+    """List selectable local engine models."""
     engine = request.app.state.engine
-    all_ids = await asyncio.to_thread(engine.list_models)
-    known_models = set(all_ids)
-    model_ids = [
-        m
-        for m in all_ids
-        if not is_cloud_model(m)
-        or _engine_key_for_model(engine, m) in ("litellm", "nim")
-        or _local_engine_advertises(engine, m, known_models=known_models)
-    ]
-    if not model_ids:
-        model_ids = await list_local_models()
+    model_ids = list(await asyncio.to_thread(engine.list_models))
 
     # Keep embed-only models out of the chat model picker. They still work for
     # memory/retrieval via the embedder path; putting them in /v1/models made
@@ -1255,11 +1180,7 @@ async def list_models(request: Request) -> ModelListResponse:
         data=[
             ModelObject(
                 id=mid,
-                owned_by=(
-                    _engine_key_for_model(engine, mid)
-                    if _engine_key_for_model(engine, mid) in ("litellm", "nim")
-                    else "openjarvis"
-                ),
+                owned_by="openjarvis",
             )
             for mid in model_ids
         ],
@@ -1334,84 +1255,12 @@ async def delete_model(model_name: str, request: Request):
 
 @router.post("/v1/cloud/reload")
 async def reload_cloud_engine(request: Request):
-    """Hot-reload cloud API keys and (re-)initialize the cloud engine.
-
-    Called by the desktop app immediately after the user saves a cloud API
-    key so that cloud models become available without a full app restart.
-    """
-    import os
-
-    submitted_keys: dict[str, str] | None = None
-    try:
-        body = await request.json()
-        raw_keys = body.get("keys") if isinstance(body, dict) else None
-        if isinstance(raw_keys, dict):
-            submitted_keys = {
-                str(k): str(v)
-                for k, v in raw_keys.items()
-                if str(k).endswith("_API_KEY")
-            }
-    except Exception:
-        submitted_keys = None
-
-    if submitted_keys is not None:
-        for key, value in submitted_keys.items():
-            if value:
-                os.environ[key] = value
-            else:
-                os.environ.pop(key, None)
-    else:
-        # Compatibility fallback for non-desktop/manual configurations.
-        keys_path = get_config_dir() / "cloud-keys.env"
-        if keys_path.exists():
-            for raw_line in keys_path.read_text(encoding="utf-8").splitlines():
-                line = raw_line.strip()
-                if line and not line.startswith("#") and "=" in line:
-                    k, v = line.split("=", 1)
-                    val = v.strip()
-                    if (val.startswith('"') and val.endswith('"')) or (
-                        val.startswith("'") and val.endswith("'")
-                    ):
-                        if len(val) >= 2:
-                            val = val[1:-1]
-                    os.environ[k.strip()] = val
-
-    # Try to build a fresh CloudEngine.
-    try:
-        from openjarvis.engine.cloud import CloudEngine
-        from openjarvis.engine.multi import MultiEngine
-
-        cloud = CloudEngine()
-        if not cloud.health():
-            return {
-                "status": "no_cloud",
-                "message": "No cloud models available (check API keys)",
-            }
-    except Exception as exc:
-        return {"status": "error", "message": str(exc)}
-
-    # Locate the innermost engine, working through InstrumentedEngine layers.
-    outer = request.app.state.engine
-    inner = getattr(outer, "_inner", outer)
-
-    if isinstance(inner, MultiEngine):
-        # Replace or insert the cloud entry in the existing MultiEngine.
-        new_engines = [(k, e) for k, e in inner._engines if k != "cloud"]
-        new_engines.append(("cloud", cloud))
-        inner._engines = new_engines
-        inner._refresh_map()
-    else:
-        # Wrap the existing engine (which may be security-wrapped) with a new
-        # MultiEngine that includes the cloud engine.
-        engine_name = getattr(request.app.state, "engine_name", "local")
-        new_multi = MultiEngine([(engine_name, inner), ("cloud", cloud)])
-        if hasattr(outer, "_inner"):
-            outer._inner = new_multi
-        else:
-            request.app.state.engine = new_multi
-        request.app.state.engine_name = "multi"
-
-    return {"status": "ok", "message": "Cloud engine reloaded"}
+    """Disabled in this local-only build."""
+    del request
+    return {
+        "status": "disabled",
+        "message": "Cloud engines are removed in this local-only build.",
+    }
 
 
 @router.get("/v1/savings")

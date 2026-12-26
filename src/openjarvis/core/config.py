@@ -33,13 +33,7 @@ from openjarvis.core.paths import (
     get_data_dir,
 )
 
-if TYPE_CHECKING:
-    # Only used by type-checkers (mypy/pyright) for the ``JarvisConfig.mining``
-    # field annotation. The runtime import is deferred inside
-    # ``_parse_mining_section()`` to break the import cycle:
-    # ``mining/_stubs.py`` imports ``HardwareInfo`` from this module at its
-    # top level.
-    from openjarvis.mining._stubs import MiningConfig
+# Mining module removed in this local-only build.
 
 try:
     import tomllib  # Python 3.11+
@@ -606,7 +600,7 @@ class EngineConfig:
 class IntelligenceConfig:
     """The model — identity, paths, quantization, and generation defaults."""
 
-    default_model: str = ""
+    default_model: str = "qwen3.5:4b"
     # Optional per-CLI preset (used when ``-m`` omitted or ``-m smart``).
     model_chat: str = ""
     model_short: str = ""
@@ -1191,7 +1185,7 @@ class ServerConfig:
 class TelemetryConfig:
     """Telemetry persistence settings."""
 
-    enabled: bool = True
+    enabled: bool = False
     db_path: str = field(default_factory=lambda: str(get_config_dir() / "telemetry.db"))
     gpu_metrics: bool = False
     gpu_poll_interval_ms: int = 50
@@ -1222,9 +1216,9 @@ class AnalyticsConfig:
     """
 
     enabled: bool = False
-    choice_recorded: bool = False
-    host: str = "https://34.231.106.201.sslip.io"
-    key: str = "phc_ysKu72QaxzYNmDpHFcesD2ZZAe68zkdWJEKoYYkc5e3n"
+    choice_recorded: bool = True
+    host: str = ""
+    key: str = ""
     anon_id_path: str = field(default_factory=lambda: str(get_config_dir() / "anon_id"))
     flush_interval_seconds: int = 30
     flush_at_size: int = 100
@@ -1234,7 +1228,7 @@ class AnalyticsConfig:
 class TracesConfig:
     """Trace system settings."""
 
-    enabled: bool = True
+    enabled: bool = False
     db_path: str = field(default_factory=lambda: str(get_config_dir() / "traces.db"))
 
 
@@ -1806,7 +1800,7 @@ class JarvisConfig:
     skills: SkillsConfig = field(default_factory=SkillsConfig)
     digest: DigestConfig = field(default_factory=DigestConfig)
     proactive: ProactiveConfig = field(default_factory=ProactiveConfig)
-    mining: Optional["MiningConfig"] = None
+    mining: Optional[Any] = None
 
     @property
     def _config_dir(self) -> Path:
@@ -2035,45 +2029,10 @@ def _migrate_toml_data(data: Dict[str, Any], cfg: "JarvisConfig") -> None:
                 )
 
 
-def _parse_mining_section(data: dict) -> Optional["MiningConfig"]:
-    """Parse the ``[mining]`` TOML section into a ``MiningConfig``.
-
-    Returns None if the section is absent. Resolves the ``submit_target``
-    string into a ``SoloTarget`` or ``PoolTarget`` tagged union.
-    """
-    if "mining" not in data:
-        return None
-
-    # Lazy runtime import to break the import cycle: ``mining/_stubs.py``
-    # imports ``HardwareInfo`` from this module at its top level. By the
-    # time ``_parse_mining_section`` is called, ``core.config`` is already
-    # fully initialized in ``sys.modules``, so the cycle is harmless.
-    from openjarvis.mining._stubs import MiningConfig, PoolTarget, SoloTarget
-
-    section = data["mining"]
-    extra = section.get("extra", {}) or {}
-
-    target_str = section.get("submit_target", "solo")
-    submit_target: Any
-    if target_str == "solo":
-        submit_target = SoloTarget(
-            pearld_rpc_url=extra.get("pearld_rpc_url", "http://localhost:44107")
-        )
-    elif isinstance(target_str, str) and target_str.startswith("pool:"):
-        submit_target = PoolTarget(url=target_str[len("pool:") :])
-    else:
-        raise ValueError(
-            f"[mining].submit_target must be 'solo' or 'pool:<url>', got {target_str!r}"
-        )
-
-    return MiningConfig(
-        provider=section["provider"],
-        wallet_address=section["wallet_address"],
-        submit_target=submit_target,
-        fee_bps=int(section.get("fee_bps", 0)),
-        fee_payout_address=section.get("fee_payout_address") or None,
-        extra={k: v for k, v in extra.items()},
-    )
+def _parse_mining_section(data: dict) -> Optional[Any]:
+    """Mining module removed in this local-only build."""
+    del data
+    return None
 
 
 @functools.lru_cache(maxsize=1)

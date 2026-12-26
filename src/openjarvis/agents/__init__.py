@@ -40,26 +40,6 @@ except ImportError:
     pass
 
 try:
-    import openjarvis.agents.openhands  # noqa: F401
-except ImportError:
-    pass
-
-try:
-    import openjarvis.agents.rlm  # noqa: F401
-except ImportError:
-    pass
-
-try:
-    import openjarvis.agents.claude_code  # noqa: F401
-except ImportError:
-    pass
-
-try:
-    import openjarvis.agents.opencode  # noqa: F401
-except ImportError:
-    pass
-
-try:
     import openjarvis.agents.operative  # noqa: F401
 except ImportError:
     pass
@@ -84,13 +64,7 @@ try:
 except ImportError:
     pass
 
-# Hybrid local+cloud paradigm agents (Minions, Conductor, Archon, Advisors,
-# SkillOrchestra, ToolOrchestra). Each module registers under its own name
-# via @AgentRegistry.register(). Optional deps may make some unavailable.
-try:
-    import openjarvis.agents.hybrid  # noqa: F401
-except ImportError:
-    pass
+# External/hybrid cloud agents (claude_code, opencode, openhands, rlm, hybrid) removed.
 
 # Registry alias: "react" -> NativeReActAgent (for backward compat)
 try:

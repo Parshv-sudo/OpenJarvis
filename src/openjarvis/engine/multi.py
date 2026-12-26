@@ -62,21 +62,11 @@ class MultiEngine(InferenceEngine):
         engine = self._model_map.get(model)
         if engine is not None:
             return engine
-        # If model looks like a cloud model, route to the cloud engine
-        # rather than falling back to the local engine (which would 404).
-        if any(model.startswith(p) for p in self._CLOUD_PREFIXES):
-            for key, eng in self._engines:
-                if key == "cloud":
-                    logger.info("Routing cloud model %r to cloud engine", model)
-                    return eng
-        # Non-cloud models: do NOT silently fall back to cloud. A transient
-        # vLLM outage during a long agentic run would otherwise route every
-        # call to cloud, producing confusing "invalid model ID" errors
-        # across all tasks.
+        # Local-only build: never route to or fall back to cloud engines.
         raise ValueError(
-            f"Model {model!r} not found in any engine "
+            f"Model {model!r} not found in any local engine "
             f"(known: {', '.join(sorted(self._model_map.keys())) or '<none>'}). "
-            f"Check that the expected backend (e.g. vLLM server) is reachable."
+            f"Check that Ollama (or your configured local engine) is running."
         )
 
     def generate(

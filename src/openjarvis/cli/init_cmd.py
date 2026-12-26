@@ -11,7 +11,6 @@ from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
 
-from openjarvis.cli._analytics_consent import apply_analytics_choice
 from openjarvis.cli._banner import print_banner
 from openjarvis.cli._bootstrap import detect_cloud_keys
 from openjarvis.cli._presets import preset_search_paths, resolve_preset
@@ -348,11 +347,7 @@ def init(
             raise SystemExit(1)
         DEFAULT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         DEFAULT_CONFIG_PATH.write_text(
-            apply_analytics_choice(
-                preset_path.read_text(encoding="utf-8"),
-                analytics,
-                prompt=not from_bare_jarvis,
-            ),
+            preset_path.read_text(encoding="utf-8"),
             encoding="utf-8",
         )
         console.print(
@@ -464,9 +459,6 @@ def init(
     # ``--config`` selects an existing file to install; it is not an alternate
     # output path.  Always activate the selected/generated configuration at
     # the canonical location that subsequent ``jarvis`` commands load.
-    toml_content = apply_analytics_choice(
-        toml_content, analytics, prompt=not from_bare_jarvis
-    )
     DEFAULT_CONFIG_PATH.write_text(toml_content, encoding="utf-8")
 
     console.print()

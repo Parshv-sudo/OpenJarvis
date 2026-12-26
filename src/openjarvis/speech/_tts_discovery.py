@@ -10,24 +10,16 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
-from openjarvis.speech.elevenlabs_tts import _DEFAULT_VOICE_ID as _ELEVENLABS_VOICE_ID
-
+# Local-only TTS priority order (cloud TTS backends removed).
 if TYPE_CHECKING:
     from openjarvis.core.config import JarvisConfig
 
 logger = logging.getLogger(__name__)
 
-# Priority order: local first, then cloud.
-TTS_BACKEND_ORDER = ("kokoro", "openai_tts", "cartesia", "elevenlabs")
+TTS_BACKEND_ORDER = ("kokoro",)
 
-# Voice IDs are backend-specific and NOT portable. ``speech.voice_id`` applies
-# only to ``speech.tts_backend``; if synthesis falls back to another backend we
-# use that backend's own default rather than passing an unrecognized ID through.
 BACKEND_DEFAULT_VOICE = {
     "kokoro": "bm_george",  # British male
-    "openai_tts": "onyx",  # deepest OpenAI preset
-    "cartesia": "",  # no safe static default; let Cartesia choose
-    "elevenlabs": _ELEVENLABS_VOICE_ID,
 }
 
 
