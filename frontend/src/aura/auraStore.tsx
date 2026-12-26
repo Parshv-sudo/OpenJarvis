@@ -226,7 +226,46 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  useEffect(() => () => stopMedia(), [stopMedia]);
+  useEffect(() => () => {
+    stopMedia();
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      // ignore
+    }
+  }, [stopMedia]);
+
+  const speakText = useCallback((rawText: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return;
+    }
+    const clean = rawText
+      .replace(/[`*_#>-]+/g, ' ')
+      .replace(/·/g, ', ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return;
+    try {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const utter = new SpeechSynthesisUtterance(clean);
+      // Prefer an on-device OS voice so speech stays 100% local/offline.
+      const voices = synth.getVoices();
+      const localEn =
+        voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('en')) ??
+        voices.find((v) => v.localService);
+      if (localEn) utter.voice = localEn;
+      utter.rate = 1.03;
+      utter.pitch = 1.0;
+      utter.onstart = () => setVoiceState('speaking');
+      utter.onend = () => setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
+      utter.onerror = () => setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
+      setVoiceState('speaking');
+      synth.speak(utter);
+    } catch {
+      setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
+    }
+  }, []);
 
   const requestApproval = useCallback((req: Omit<ApprovalRequest, 'id'>) => {
     setPendingApproval({ ...req, id: `apr-${Date.now()}` });
@@ -431,18 +470,17 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
           }
 
           if (data.route === 'deterministic') {
-            setVoiceState('speaking');
             setVoiceFeedback(data.message);
             setVoiceFeedbackKind('ok');
             if (data.intent === 'mute_mic') {
               stopMedia();
+              try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
               setVoiceState('muted');
             } else if (data.intent === 'unmute_mic') {
               setVoiceState('idle');
+              speakText('Microphone ready.');
             } else {
-              setTimeout(() => {
-                setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
-              }, 1600);
+              speakText(data.message);
             }
             pushAudit({
               action: `voice.route (${data.intent ?? 'local'})`,
@@ -488,9 +526,9 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
                   'Local model returned an empty response.',
               ).trim();
               const preview = reply.length > 220 ? `${reply.slice(0, 220)}…` : reply;
-              setVoiceState('idle');
               setVoiceFeedback(preview);
               setVoiceFeedbackKind('ok');
+              speakText(reply);
               setMessages((prev) => [
                 ...prev,
                 {
@@ -553,7 +591,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       setVoiceState('idle');
       return { route: 'idle', intent: null, message: '' };
     },
-    [pushAudit, status?.model, stopMedia],
+    [pushAudit, speakText, status?.model, stopMedia],
   );
 
   const toggleMute = useCallback(() => {
@@ -563,6 +601,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       setVoiceFeedbackKind('idle');
     } else {
       stopMedia();
+      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
       setVoiceState('muted');
       setVoiceFeedback('Microphone muted · Capture stopped.');
       setVoiceFeedbackKind('warn');
@@ -570,6 +609,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
   }, [stopMedia, voiceState]);
 
   const interruptSpeaking = useCallback(() => {
+    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     if (voiceState === 'speaking') {
       setVoiceState('idle');
       setVoiceFeedback('Response interrupted · Ready to assist.');
