@@ -633,10 +633,20 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
               setVoiceFeedback('No speech detected · Ready to assist.');
               setVoiceFeedbackKind('idle');
             }
-          } catch {
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Transcription failed.';
             setVoiceState('idle');
-            setVoiceFeedback('Local Whisper STT is not loaded yet — type your command below.');
+            setVoiceFeedback(`STT error: ${msg}`);
             setVoiceFeedbackKind('warn');
+            pushAudit({
+              action: 'speech.transcribe',
+              trigger: 'Microphone orb',
+              reason: 'Local CPU Whisper transcription failed',
+              dataAccessed: ['faster-whisper'],
+              status: 'failed',
+              approvalStatus: 'not_required',
+              error: msg,
+            });
           }
         };
         rec.start();
@@ -646,7 +656,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       setVoiceFeedback('Microphone permission denied — use the text bar below.');
       setVoiceFeedbackKind('warn');
     }
-  }, [interruptSpeaking, stopMedia, submitCommand, voiceState]);
+  }, [interruptSpeaking, pushAudit, stopMedia, submitCommand, voiceState]);
 
   const updateInsightStatus = useCallback(
     (id: string, next: AuraInsight['status']) => {
