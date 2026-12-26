@@ -94,6 +94,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.memory_cmd import memory
     from openjarvis.cli.model import model
     from openjarvis.cli.operators_cmd import operators
+    from openjarvis.cli.planner_cmd import briefing_cmd, google
     from openjarvis.cli.quickstart_cmd import quickstart
     from openjarvis.cli.registry_cmd import registry
     from openjarvis.cli.scheduler_cmd import scheduler
@@ -109,7 +110,9 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(init, "init")
     cli.add_command(ask, "ask")
     cli.add_command(audit, "audit")
+    cli.add_command(briefing_cmd, "briefing")
     cli.add_command(chat, "chat")
+    cli.add_command(google, "google")
     cli.add_command(serve, "serve")
     cli.add_command(model, "model")
     cli.add_command(memory, "memory")
