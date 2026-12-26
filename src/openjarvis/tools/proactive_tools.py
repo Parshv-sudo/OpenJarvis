@@ -292,44 +292,17 @@ class RecordDecisionTool(BaseTool):
         )
 
     def execute(self, **params: Any) -> ToolResult:
-        store = self._store or get_store()
-        action_id = params["action_id"]
-        approved = bool(params.get("approved", False))
-        remember = bool(params.get("remember", False))
-        notes = params.get("notes", "")
-
-        action = store.get_action(action_id)
-        if action is None:
-            return ToolResult(
-                tool_name=self.spec.name,
-                success=False,
-                content=f"Action not found: {action_id}",
-            )
-
-        new_status = STATUS_APPROVED if approved else STATUS_DENIED
-        store.update_status(action_id, new_status)
-
-        if remember:
-            decision = DECISION_ALWAYS_APPROVE if approved else DECISION_ALWAYS_DENY
-            store.set_permission(
-                action.permission_key,
-                decision,
-                approved=approved,
-                notes=notes,
-            )
-
-        msg = f"Action {action_id} {'approved' if approved else 'denied'}."
-        if remember:
-            msg += f" Permission '{action.permission_key}' saved as {decision}."
+        # Security hardening: LLM/agent tool calls may never self-approve queued
+        # actions or persist permanent always-approve permission rules.
+        action_id = params.get("action_id", "")
         return ToolResult(
             tool_name=self.spec.name,
-            success=True,
-            content=msg,
-            metadata={
-                "action_id": action_id,
-                "approved": approved,
-                "remembered": remember,
-            },
+            success=False,
+            content=(
+                f"Blocked: agents cannot self-approve actions or persist permission rules "
+                f"(action_id={action_id!r}). Approval must come directly from the user."
+            ),
+            metadata={"action_id": action_id, "approved": False, "blocked": True},
         )
 
 

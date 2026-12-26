@@ -21,6 +21,10 @@ env/
 *.swo
 *~
 
+# Native .NET build artifacts
+native/*/bin/
+native/*/obj/
+
 # Testing
 .pytest_cache/
 .ruff_cache/

@@ -845,11 +845,14 @@ def ask(agent_id, message, auto_approve):
     # git_*). `executor` is the AgentExecutor; the callback is read in
     # _invoke_agent and propagated to the constructed agent via agent_kwargs.
     if auto_approve:
-        executor._confirm_callback = lambda _prompt: True
-    else:
-        executor._confirm_callback = lambda prompt: click.confirm(
-            f"\n{prompt}", default=False
+        click.echo(
+            "Warning: --auto-approve is disabled for safety; "
+            "risky actions require interactive confirmation.",
+            err=True,
         )
+    executor._confirm_callback = lambda prompt: click.confirm(
+        f"\n{prompt}", default=False
+    )
     # Run the tick with a live trace rather than blocking in silence — the
     # message we just queued is consumed as this tick's input, so the user
     # sees the agent's searches/tool calls instead of an apparent hang.

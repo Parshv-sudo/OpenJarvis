@@ -367,9 +367,13 @@ def _build_tools(
 
 
 def _make_confirm_callback(yes: bool) -> Callable[[str], bool] | None:
-    """Return an approval callback only for explicit approval or a terminal."""
+    """Always require an interactive terminal for confirmations (no silent --yes bypass)."""
     if yes:
-        return lambda prompt: True
+        click.echo(
+            "Warning: --yes auto-approval is disabled for safety; "
+            "Tier-3 actions require interactive confirmation.",
+            err=True,
+        )
     if not (sys.stdin and sys.stdin.isatty() and sys.stderr and sys.stderr.isatty()):
         return None
 

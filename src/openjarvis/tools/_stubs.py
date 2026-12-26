@@ -202,6 +202,8 @@ class ToolExecutor:
         agent_id: str = "",
         boundary_guard: Optional[Any] = None,
         rate_limiter: Optional[Any] = None,
+        approval_gate: Optional[Any] = None,
+        task_id: str = "",
     ) -> None:
         self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
         self._bus = bus
@@ -212,6 +214,8 @@ class ToolExecutor:
         self._agent_id = agent_id
         self._boundary_guard = boundary_guard
         self._rate_limiter = rate_limiter
+        self._approval_gate = approval_gate
+        self._task_id = task_id
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -397,25 +401,72 @@ class ToolExecutor:
         if isinstance(params, dict):
             params.pop("_taint", None)
 
-        # Confirmation check for sensitive tools
-        if tool.spec.requires_confirmation:
-            if not self._interactive or self._confirm_callback is None:
+        # Central 3-tier fail-closed approval gate (takes precedence when wired).
+        from openjarvis.security.approval_gate import (
+            ApprovalRequest,
+            ApprovalTier,
+            classify_tool_tier,
+            scrub_details,
+        )
+
+        safe_params = scrub_details(params)
+        if self._approval_gate is not None:
+            tier = self._approval_gate.tier_for(
+                tool_call.name,
+                explicit_requires_confirmation=tool.spec.requires_confirmation,
+            )
+            req = ApprovalRequest(
+                task_id=self._task_id,
+                action=tool_call.name,
+                tier=tier,
+                target=str(
+                    params.get("url")
+                    or params.get("path")
+                    or params.get("repo_path")
+                    or params.get("site_id")
+                    or tool_call.name
+                ),
+                summary=f"Execute tool '{tool_call.name}'",
+                details=safe_params if isinstance(safe_params, dict) else {"args": safe_params},
+                initiator=self._agent_id or "agent",
+            )
+            outcome = self._approval_gate.request_approval(req)
+            if not outcome.allowed:
                 return ToolResult(
                     tool_name=tool_call.name,
-                    content=(
-                        f"Tool '{tool_call.name}' requires"
-                        " confirmation but no confirmation"
-                        " callback is available."
-                    ),
+                    content=f"Approval gate denied '{tool_call.name}': {outcome.reason}",
                     success=False,
+                    metadata={"approval_decision": outcome.decision, "tier": int(outcome.tier)},
                 )
-            prompt = f"Allow execution of tool '{tool_call.name}' with args {params}?"
-            if not self._confirm_callback(prompt):
-                return ToolResult(
-                    tool_name=tool_call.name,
-                    content=f"Tool '{tool_call.name}' execution denied by user.",
-                    success=False,
+        else:
+            # Fallback fail-closed check when no ApprovalGate instance was passed:
+            # require explicit interactive confirmation for explicit confirm tools
+            # AND any tool classified as Tier-3 RISKY.
+            tier = classify_tool_tier(
+                tool_call.name,
+                explicit_requires_confirmation=tool.spec.requires_confirmation,
+            )
+            if tool.spec.requires_confirmation or tier == ApprovalTier.RISKY:
+                if not self._interactive or self._confirm_callback is None:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            f"Tool '{tool_call.name}' requires explicit user"
+                            " confirmation (Tier 3 RISKY), and no interactive"
+                            " callback is available."
+                        ),
+                        success=False,
+                    )
+                prompt = (
+                    f"[TIER 3 — RISKY] Allow tool '{tool_call.name}'"
+                    f" with args {safe_params}?"
                 )
+                if self._confirm_callback(prompt) is not True:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=f"Tool '{tool_call.name}' execution denied by user.",
+                        success=False,
+                    )
 
         # Emit start event. ``agent`` carries the managed-agent UUID so the
         # AgentExecutor's trace subscriber (which filters by agent_id) can
