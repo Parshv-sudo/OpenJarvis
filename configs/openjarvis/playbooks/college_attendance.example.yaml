@@ -1,0 +1,27 @@
+# Template playbook — replace start_url, allowed_domains, and CSS selectors
+# once with your college portal's actual DOM, then copy to:
+#   %USERPROFILE%\.openjarvis\playbooks\college_attendance.yaml
+id: college_attendance
+label: College Attendance Portal
+profile: college
+allowed_domains:
+  - portal.college.example.edu
+start_url: https://portal.college.example.edu/login
+credential_ref: college_portal
+steps:
+  - goto:
+      url: https://portal.college.example.edu/login
+  - ensure_logged_in:
+      user: input[name="username"]
+      pass: input[type="password"]
+      submit: button[type="submit"]
+  - click:
+      text: Academics
+  - click:
+      text: Attendance
+  - select_if_param:
+      param: semester
+      selector: select#semester
+  - extract_table:
+      selector: table.attendance
+      as: attendance

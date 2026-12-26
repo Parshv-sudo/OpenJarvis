@@ -1,0 +1,23 @@
+# Template playbook — replace start_url, allowed_domains, and CSS selectors
+# once with your college TPO portal's actual DOM, then copy to:
+#   %USERPROFILE%\.openjarvis\playbooks\tpo_drives.yaml
+id: tpo_drives
+label: College TPO Recruitment Drives
+profile: tpo
+allowed_domains:
+  - tpo.college.example.edu
+start_url: https://tpo.college.example.edu/login
+credential_ref: tpo_portal
+steps:
+  - goto:
+      url: https://tpo.college.example.edu/login
+  - ensure_logged_in:
+      user: input[name="email"]
+      pass: input[type="password"]
+      submit: button[type="submit"]
+  - check_2fa_or_captcha: {}
+  - click:
+      text: Drives
+  - extract_table:
+      selector: table.drives
+      as: drives

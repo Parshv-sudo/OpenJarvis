@@ -78,6 +78,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.agent_cmd import agent
     from openjarvis.cli.ask import ask
     from openjarvis.cli.audit_cmd import audit
+    from openjarvis.cli.browser_cmd import browser
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
     from openjarvis.cli.chat_cmd import chat
@@ -112,6 +113,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(ask, "ask")
     cli.add_command(audit, "audit")
     cli.add_command(briefing_cmd, "briefing")
+    cli.add_command(browser, "browser")
     cli.add_command(chat, "chat")
     cli.add_command(google, "google")
     cli.add_command(serve, "serve")

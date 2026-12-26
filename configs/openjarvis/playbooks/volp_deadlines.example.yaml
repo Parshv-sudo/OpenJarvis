@@ -1,0 +1,23 @@
+# Template playbook — replace start_url, allowed_domains, and CSS selectors
+# once with your VOLP portal's actual DOM, then copy to:
+#   %USERPROFILE%\.openjarvis\playbooks\volp_deadlines.yaml
+id: volp_deadlines
+label: VOLP Deadlines Check
+profile: college
+allowed_domains:
+  - volp.college.example.edu
+start_url: https://volp.college.example.edu/login
+credential_ref: volp_portal
+steps:
+  - goto:
+      url: https://volp.college.example.edu/login
+  - ensure_logged_in:
+      user: input[name="username"]
+      pass: input[type="password"]
+      submit: button[type="submit"]
+  - check_2fa_or_captcha: {}
+  - click:
+      text: Assignments
+  - extract_table:
+      selector: table.assignments
+      as: deadlines
