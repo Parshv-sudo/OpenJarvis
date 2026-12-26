@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
+import io
 import logging
-import os
-import tempfile
 from inspect import signature
 from typing import List, Optional
 
@@ -34,8 +33,8 @@ class FasterWhisperBackend(SpeechBackend):
     def __init__(
         self,
         model_size: str = "base",
-        device: str = "auto",
-        compute_type: str = "float16",
+        device: str = "cpu",
+        compute_type: str = "int8",
     ) -> None:
         self._model_size = model_size
         self._device = device
@@ -105,43 +104,20 @@ class FasterWhisperBackend(SpeechBackend):
         language: Optional[str] = None,
         hotwords: Optional[str] = None,
     ) -> TranscriptionResult:
-        """Transcribe audio bytes using Faster-Whisper."""
+        """Transcribe audio bytes strictly in RAM (never writes mic audio to disk)."""
+        del format
         try:
             model = self._ensure_model()
+            buf = io.BytesIO(audio)
 
-            # Write audio to a temp file (faster-whisper needs a file path).
-            # delete=False + manual unlink: on Windows an open
-            # NamedTemporaryFile holds an exclusive handle, so PyAV's reopen
-            # of tmp.name inside model.transcribe() fails with EACCES.
-            suffix = f".{format}" if not format.startswith(".") else format
-            tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
-            try:
-                with tmp:
-                    tmp.write(audio)
+            kwargs: dict = {"vad_filter": True}
+            if language:
+                kwargs["language"] = language
+            if hotwords and "hotwords" in signature(model.transcribe).parameters:
+                kwargs["hotwords"] = hotwords
 
-                kwargs: dict = {}
-                if language:
-                    kwargs["language"] = language
-                # Older supported Faster-Whisper releases lack this keyword.
-                if hotwords and "hotwords" in signature(model.transcribe).parameters:
-                    # A vocabulary hint fixes names Whisper otherwise
-                    # mishears ("Jarvis" -> "Charis", "Service"). On its own
-                    # it can make the model "hear" the hinted word in noise,
-                    # so it always comes with the VAD filter (#1301).
-                    kwargs["hotwords"] = hotwords
-                    kwargs["vad_filter"] = True
-
-                segments_iter, info = model.transcribe(tmp.name, **kwargs)
-                segments_list = list(segments_iter)
-            finally:
-                try:
-                    os.unlink(tmp.name)
-                except OSError as unlink_exc:
-                    logger.debug(
-                        "Could not remove temp audio file %s: %s",
-                        tmp.name,
-                        unlink_exc,
-                    )
+            segments_iter, info = model.transcribe(buf, **kwargs)
+            segments_list = list(segments_iter)
         except Exception as exc:
             self._last_error = str(exc)
             raise

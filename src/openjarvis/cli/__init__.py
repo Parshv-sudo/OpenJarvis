@@ -105,6 +105,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
     from openjarvis.cli.vault_cmd import vault
+    from openjarvis.cli.voice_notify_cmd import notify, voice
     from openjarvis.cli.workflow_cmd import workflow
 
     cli.add_command(init, "init")
@@ -116,6 +117,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(serve, "serve")
     cli.add_command(model, "model")
     cli.add_command(memory, "memory")
+    cli.add_command(notify, "notify")
     cli.add_command(telemetry, "telemetry")
     cli.add_command(channel, "channel")
     cli.add_command(channels, "channels")
@@ -130,6 +132,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(restart, "restart")
     cli.add_command(status, "status")
     cli.add_command(vault, "vault")
+    cli.add_command(voice, "voice")
     cli.add_command(add, "add")
     cli.add_command(operators, "operators")
     cli.add_command(host, "host")
