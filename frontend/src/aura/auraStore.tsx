@@ -70,6 +70,7 @@ export interface AuraContextValue {
   toggleVoice: () => Promise<void>;
   toggleMute: () => void;
   interruptSpeaking: () => void;
+  speakText: (rawText: string) => void;
 
   submitCommand: (text: string, priority?: PriorityLevel) => Promise<{ route: string; intent: string | null; message: string }>;
   addTask: (title: string, priority: PriorityLevel, area?: string, project?: string) => Promise<void>;
@@ -932,6 +933,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     toggleVoice,
     toggleMute,
     interruptSpeaking,
+    speakText,
     submitCommand,
     addTask,
     completeTask,

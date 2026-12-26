@@ -181,3 +181,61 @@ def test_browser_profiles_fetch_and_open_routes(tmp_path: pathlib.Path, monkeypa
     assert ok_open.json()["status"] == "launched"
     assert ok_open.json()["profile"] == "college"
     assert launched and "open-profile" in launched[0]
+
+
+def test_real_chrome_profiles_and_nonblocking_totp_routes(tmp_path: pathlib.Path, monkeypatch) -> None:
+    from openjarvis.browser_hub.chrome_login import BrowserLoginManager, LoginSession
+
+    client = _make_client(tmp_path, monkeypatch)
+
+    monkeypatch.setattr(
+        "openjarvis.server.assistant_routes.list_real_chrome_profiles",
+        lambda: [{"profile_dir": "Profile 5", "name": "vit.edu"}],
+    )
+    cp = client.get("/v1/assistant/browser/chrome-profiles")
+    assert cp.status_code == 200
+    assert cp.json()["profiles"] == [{"profile_dir": "Profile 5", "name": "vit.edu"}]
+
+    opened: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        "openjarvis.server.assistant_routes.open_real_chrome_profile",
+        lambda d, u: opened.append((d, u)) or {"status": "launched", "profile_dir": d, "url": u},
+    )
+    oc = client.post(
+        "/v1/assistant/browser/open-chrome",
+        json={"profile_dir": "Profile 5", "url": "https://tpo.vierp.in"},
+    )
+    assert oc.status_code == 200
+    assert opened == [("Profile 5", "https://tpo.vierp.in")]
+
+    # Non-blocking TOTP handoff lifecycle via BrowserLoginManager
+    mgr = BrowserLoginManager(profiles_dir=tmp_path / "profiles", vault_dir=tmp_path / "vault")
+    fake = LoginSession(
+        session_id="abc123",
+        profile="tpo",
+        site_id="tpo_portal",
+        url="https://tpo.vierp.in",
+        status="totp_required",
+        message="Please enter your TOTP code.",
+    )
+    mgr._sessions["abc123"] = fake
+    monkeypatch.setattr("openjarvis.server.assistant_routes._get_login_manager", lambda: mgr)
+
+    st = client.get("/v1/assistant/browser/login-status/abc123")
+    assert st.status_code == 200
+    assert st.json()["status"] == "totp_required"
+
+    # Reject non-numeric TOTP
+    bad = client.post("/v1/assistant/browser/login-totp/abc123", json={"code": "abcd"})
+    assert bad.status_code == 400
+
+    # Accept numeric TOTP and signal event immediately
+    ok = client.post("/v1/assistant/browser/login-totp/abc123", json={"code": "123456"})
+    assert ok.status_code == 200
+    assert ok.json()["status"] == "submitting_totp"
+    assert fake._totp_event.is_set() is True
+
+    # Cancel cleans up state
+    cn = client.post("/v1/assistant/browser/login-cancel/abc123")
+    assert cn.status_code == 200
+    assert cn.json()["status"] == "cancelled"

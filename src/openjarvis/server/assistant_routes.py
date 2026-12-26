@@ -18,7 +18,14 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from openjarvis.audit_log import StructuredAuditLog
-from openjarvis.browser_hub import ProfileManager, fetch_public_page, validate_profile_name
+from openjarvis.browser_hub import (
+    BrowserLoginManager,
+    ProfileManager,
+    fetch_public_page,
+    list_real_chrome_profiles,
+    open_real_chrome_profile,
+    validate_profile_name,
+)
 from openjarvis.core.paths import get_config_dir
 from openjarvis.engine.ollama import _default_num_ctx
 from openjarvis.notify import NotificationRouter
@@ -65,6 +72,49 @@ class BrowserFetchBody(BaseModel):
 class BrowserOpenBody(BaseModel):
     profile: str = Field(..., min_length=1, max_length=64)
     url: str = Field(default="about:blank", max_length=2000)
+
+
+class ChromeOpenBody(BaseModel):
+    profile_dir: str = Field(..., min_length=1, max_length=64)
+    url: str = Field(default="about:blank", max_length=2000)
+
+
+class BrowserLoginStartBody(BaseModel):
+    profile: str = Field(..., min_length=1, max_length=64)
+    url: str = Field(..., min_length=8, max_length=2000)
+    site_id: str = Field(..., min_length=1, max_length=80)
+
+
+class BrowserLoginTotpBody(BaseModel):
+    code: str = Field(..., min_length=4, max_length=12)
+
+
+_login_manager: BrowserLoginManager | None = None
+
+
+def _get_login_manager() -> BrowserLoginManager:
+    global _login_manager
+    if _login_manager is None:
+        def _record_audit(action: str, status: str, err: str) -> None:
+            audit = StructuredAuditLog(_db("audit_events.db"))
+            try:
+                audit.record(
+                    event_type="browser_login",
+                    action=action,
+                    initiator="user_pwa",
+                    status=status,
+                    error=err[:240] if err else "",
+                    data_accessed=[],
+                )
+            finally:
+                audit.close()
+
+        _login_manager = BrowserLoginManager(
+            profiles_dir=get_config_dir() / "profiles",
+            vault_dir=get_config_dir() / "vault",
+            audit_fn=_record_audit,
+        )
+    return _login_manager
 
 
 @assistant_router.post("/voice/route")
@@ -392,6 +442,74 @@ async def browser_open_profile(body: BrowserOpenBody) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to launch browser profile: {exc}") from exc
     finally:
         audit.close()
+
+
+@assistant_router.get("/browser/chrome-profiles")
+async def chrome_profiles() -> dict[str, Any]:
+    """List display names of real installed Google Chrome profiles (no secrets)."""
+    return {"profiles": list_real_chrome_profiles()}
+
+
+@assistant_router.post("/browser/open-chrome")
+async def chrome_open(body: ChromeOpenBody) -> dict[str, Any]:
+    """Open a real Google Chrome profile window at a valid HTTP/HTTPS URL."""
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        res = open_real_chrome_profile(body.profile_dir.strip(), body.url)
+        audit.record(
+            event_type="browser",
+            action="browser.open_chrome",
+            initiator="user_pwa",
+            status="ok",
+            data_accessed=[f"chrome:{body.profile_dir.strip()}"],
+        )
+        return res
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        audit.close()
+
+
+@assistant_router.post("/browser/login-start")
+async def browser_login_start(body: BrowserLoginStartBody) -> dict[str, Any]:
+    """Start a background vault-backed login session with non-blocking TOTP handoff."""
+    try:
+        session = _get_login_manager().start_login(
+            profile=body.profile,
+            url=body.url,
+            site_id=body.site_id,
+        )
+        return session.public_dict()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@assistant_router.get("/browser/login-status/{session_id}")
+async def browser_login_status(session_id: str) -> dict[str, Any]:
+    session = _get_login_manager().get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Login session not found.")
+    return session.public_dict()
+
+
+@assistant_router.post("/browser/login-totp/{session_id}")
+async def browser_login_totp(session_id: str, body: BrowserLoginTotpBody) -> dict[str, Any]:
+    try:
+        session = _get_login_manager().submit_totp(session_id, body.code)
+        return session.public_dict()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@assistant_router.post("/browser/login-cancel/{session_id}")
+async def browser_login_cancel(session_id: str) -> dict[str, Any]:
+    try:
+        session = _get_login_manager().cancel_session(session_id)
+        return session.public_dict()
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @assistant_router.get("/status")
