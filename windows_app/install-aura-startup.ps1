@@ -4,9 +4,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
-$ProjPath = Join-Path $RepoRoot "native\aura_tray\AuraTray.csproj"
-$ExePath  = Join-Path $RepoRoot "native\aura_tray\bin\Release\net8.0-windows\AuraTray.exe"
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$ProjPath = Join-Path $PSScriptRoot "tray\AuraTray.csproj"
+$ExePath  = Join-Path $PSScriptRoot "tray\bin\Release\net8.0-windows\AuraTray.exe"
 $TaskName = "AURA Local Assistant"
 
 Write-Host "Building AURA Windows tray launcher (Release)..."
@@ -66,4 +66,4 @@ Write-Host ""
 Write-Host "Installed Windows 11 startup task: '$TaskName' (AtLogOn, AC & Battery)."
 Write-Host "Created Start Menu shortcut:       $ShortcutPath"
 Write-Host "Mode: $(if ($BackgroundOnly) { 'Silent tray + backend on boot' } else { 'Auto-start backend + Ollama + open AURA window on boot' })"
-Write-Host "To uninstall anytime: .\scripts\windows\uninstall-aura-startup.ps1"
+Write-Host "To uninstall anytime: .\windows_app\uninstall-aura-startup.ps1"

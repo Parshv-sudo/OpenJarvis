@@ -24,6 +24,8 @@ env/
 # Native .NET build artifacts
 native/*/bin/
 native/*/obj/
+windows_app/tray/bin/
+windows_app/tray/obj/
 
 # Testing
 .pytest_cache/
