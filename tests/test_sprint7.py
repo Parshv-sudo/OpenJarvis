@@ -144,3 +144,40 @@ def test_security_headers_csp_allows_bundled_data_fonts_and_images(tmp_path: pat
     resp_csp = resp.headers["Content-Security-Policy"]
     assert "font-src 'self' data:" in resp_csp
     assert "img-src 'self' data: blob:" in resp_csp
+
+
+def test_browser_profiles_fetch_and_open_routes(tmp_path: pathlib.Path, monkeypatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+
+    profs = client.get("/v1/assistant/browser/profiles")
+    assert profs.status_code == 200
+    assert profs.json()["profiles"] == []
+
+    # Invalid URL scheme blocked on fetch
+    bad_fetch = client.post("/v1/assistant/browser/fetch", json={"url": "file:///etc/passwd"})
+    assert bad_fetch.status_code == 400
+
+    # Mock fetch_public_page for deterministic unit test
+    monkeypatch.setattr(
+        "openjarvis.server.assistant_routes.fetch_public_page",
+        lambda url: f"[untrusted_web] fetched {url}",
+    )
+    ok_fetch = client.post("/v1/assistant/browser/fetch", json={"url": "https://example.com"})
+    assert ok_fetch.status_code == 200
+    assert "fetched https://example.com" in ok_fetch.json()["text"]
+
+    # Invalid profile name blocked on open
+    bad_open = client.post("/v1/assistant/browser/open", json={"profile": "../bad", "url": "https://example.com"})
+    assert bad_open.status_code == 400
+
+    # Valid open launches mocked Popen without spawning real browser
+    launched: list[list[str]] = []
+    monkeypatch.setattr(
+        "openjarvis.server.assistant_routes.subprocess.Popen",
+        lambda cmd, **kwargs: launched.append(cmd),
+    )
+    ok_open = client.post("/v1/assistant/browser/open", json={"profile": "college", "url": "https://example.com"})
+    assert ok_open.status_code == 200
+    assert ok_open.json()["status"] == "launched"
+    assert ok_open.json()["profile"] == "college"
+    assert launched and "open-profile" in launched[0]

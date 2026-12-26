@@ -9,12 +9,16 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from openjarvis.audit_log import StructuredAuditLog
+from openjarvis.browser_hub import ProfileManager, fetch_public_page, validate_profile_name
 from openjarvis.core.paths import get_config_dir
 from openjarvis.engine.ollama import _default_num_ctx
 from openjarvis.notify import NotificationRouter
@@ -52,6 +56,15 @@ class NotificationActionBody(BaseModel):
 
 class VoiceRouteBody(BaseModel):
     text: str = Field(..., min_length=1, max_length=500)
+
+
+class BrowserFetchBody(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2000)
+
+
+class BrowserOpenBody(BaseModel):
+    profile: str = Field(..., min_length=1, max_length=64)
+    url: str = Field(default="about:blank", max_length=2000)
 
 
 @assistant_router.post("/voice/route")
@@ -294,6 +307,91 @@ async def list_playbooks() -> dict[str, Any]:
         return {"playbooks": [], "playbooks_dir": str(pb_dir)}
     names = sorted(p.name for p in pb_dir.iterdir() if p.suffix in {".yaml", ".yml"})
     return {"playbooks": names, "playbooks_dir": str(pb_dir)}
+
+
+@assistant_router.get("/browser/profiles")
+async def list_browser_profiles() -> dict[str, Any]:
+    pm = ProfileManager(get_config_dir() / "profiles")
+    return {"profiles": pm.list_profiles(), "profiles_dir": str(pm.profiles_root)}
+
+
+@assistant_router.post("/browser/fetch")
+async def browser_fetch(body: BrowserFetchBody) -> dict[str, Any]:
+    """Bucket-1 safe SSRF-checked fetch returning clean framed text."""
+    url = body.url.strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Only valid http:// or https:// URLs are allowed.")
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        text = fetch_public_page(url)
+        audit.record(
+            event_type="browser",
+            action="browser.fetch",
+            initiator="user_pwa",
+            status="ok",
+            data_accessed=[parsed.netloc],
+        )
+        return {"url": url, "text": text[:6000]}
+    except Exception as exc:
+        audit.record(
+            event_type="browser",
+            action="browser.fetch",
+            initiator="user_pwa",
+            status="error",
+            error=str(exc)[:240],
+            data_accessed=[parsed.netloc],
+        )
+        raise HTTPException(status_code=400, detail=f"Fetch blocked or failed: {exc}") from exc
+    finally:
+        audit.close()
+
+
+@assistant_router.post("/browser/open")
+async def browser_open_profile(body: BrowserOpenBody) -> dict[str, Any]:
+    """Launch an isolated persistent Chromium profile window for manual login / browsing."""
+    try:
+        profile = validate_profile_name(body.profile)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    url = (body.url or "about:blank").strip()
+    if url != "about:blank":
+        parsed = urlparse(url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="Only valid http:// or https:// URLs are allowed.")
+
+    cmd = [sys.executable, "-m", "openjarvis", "browser", "open-profile", profile, "--url", url]
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
+        )
+        audit.record(
+            event_type="browser",
+            action="browser.open_profile",
+            initiator="user_pwa",
+            status="ok",
+            data_accessed=[f"profile:{profile}"],
+        )
+        return {"status": "launched", "profile": profile, "url": url}
+    except Exception as exc:
+        audit.record(
+            event_type="browser",
+            action="browser.open_profile",
+            initiator="user_pwa",
+            status="error",
+            error=str(exc)[:240],
+            data_accessed=[f"profile:{profile}"],
+        )
+        raise HTTPException(status_code=500, detail=f"Failed to launch browser profile: {exc}") from exc
+    finally:
+        audit.close()
 
 
 @assistant_router.get("/status")

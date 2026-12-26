@@ -1,10 +1,69 @@
-import { useState } from 'react';
-import { Bell, BookOpen, Cpu, Globe, Lock, Mic, ShieldCheck, Smartphone } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Bell, BookOpen, Cpu, ExternalLink, Globe, Lock, Mic, Search, ShieldCheck, Smartphone } from 'lucide-react';
+import { apiFetch } from '../../lib/api';
 import { useAura } from '../auraStore';
 import { AuraCard, SectionHeader, StatusPill } from '../components/UiPrimitives';
 
 export function IntegrationsView() {
   const { integrations, playbooks } = useAura();
+  const [profiles, setProfiles] = useState<string[]>([]);
+  const [profileName, setProfileName] = useState('college');
+  const [openUrl, setOpenUrl] = useState('https://');
+  const [openMsg, setOpenMsg] = useState('');
+  const [fetchUrl, setFetchUrl] = useState('');
+  const [fetchOutput, setFetchOutput] = useState('');
+  const [fetchBusy, setFetchBusy] = useState(false);
+
+  useEffect(() => {
+    apiFetch('/v1/assistant/browser/profiles')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setProfiles(d.profiles ?? []))
+      .catch(() => {});
+  }, []);
+
+  const handleOpenProfile = async () => {
+    setOpenMsg('');
+    const targetUrl = openUrl.trim() === 'https://' || !openUrl.trim() ? 'about:blank' : openUrl.trim();
+    const res = await apiFetch('/v1/assistant/browser/open', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: profileName.trim() || 'default', url: targetUrl }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setOpenMsg(`Launched isolated profile "${data.profile}" (${data.url}).`);
+      apiFetch('/v1/assistant/browser/profiles')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => d && setProfiles(d.profiles ?? []))
+        .catch(() => {});
+    } else {
+      const err = await res.json().catch(() => ({ detail: 'Launch failed' }));
+      setOpenMsg(err.detail ?? 'Launch failed');
+    }
+  };
+
+  const handleFetchPage = async () => {
+    const url = fetchUrl.trim();
+    if (!url) return;
+    setFetchBusy(true);
+    setFetchOutput('');
+    try {
+      const res = await apiFetch('/v1/assistant/browser/fetch', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setFetchOutput(data.text ?? '');
+      } else {
+        const err = await res.json().catch(() => ({ detail: 'Fetch failed' }));
+        setFetchOutput(`Error: ${err.detail ?? 'Fetch failed'}`);
+      }
+    } finally {
+      setFetchBusy(false);
+    }
+  };
 
   const groups: Array<{ id: 'google' | 'device' | 'local_ai'; title: string; subtitle: string; icon: typeof Globe }> = [
     { id: 'google', title: 'Google Workspace', subtitle: 'Least-privilege OAuth scopes; no silent writes or outgoing mail', icon: Globe },
@@ -61,6 +120,91 @@ export function IntegrationsView() {
           </section>
         );
       })}
+
+      {/* Live Browser Hub (Open isolated Chromium profile + SSRF-checked public fetch) */}
+      <section className="space-y-3">
+        <SectionHeader
+          title="Browser Hub (Live)"
+          subtitle="Open isolated per-account Chromium profiles or fetch public pages safely without exposing logins"
+          action={<ExternalLink size={16} className="text-sky-300 mt-1" />}
+        />
+        <div className="grid lg:grid-cols-2 gap-4">
+          <AuraCard className="p-4 space-y-3">
+            <div className="text-xs font-medium text-slate-100">Open Isolated Browser Profile</div>
+            <div className="flex flex-wrap gap-2">
+              <input
+                id="aura-browser-profile"
+                name="browser-profile"
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                placeholder="college / personal"
+                className="w-36 rounded-xl bg-slate-950/60 border border-slate-400/15 px-3 py-2 text-xs text-slate-100 outline-none"
+              />
+              <input
+                id="aura-browser-open-url"
+                name="browser-open-url"
+                value={openUrl}
+                onChange={(e) => setOpenUrl(e.target.value)}
+                placeholder="https://example.com"
+                className="flex-1 min-w-[160px] rounded-xl bg-slate-950/60 border border-slate-400/15 px-3 py-2 text-xs text-slate-100 outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => void handleOpenProfile()}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium text-white cursor-pointer"
+                style={{ background: 'linear-gradient(135deg, #0ea5e9, #7c3aed)' }}
+              >
+                Open
+              </button>
+            </div>
+            {profiles.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 text-[11px] font-mono text-sky-300">
+                {profiles.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setProfileName(p)}
+                    className="px-2 py-0.5 rounded bg-slate-900/70 border border-sky-400/25 cursor-pointer"
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            )}
+            {openMsg && <p className="text-[11px] text-emerald-300 font-mono">{openMsg}</p>}
+          </AuraCard>
+
+          <AuraCard className="p-4 space-y-3">
+            <div className="text-xs font-medium text-slate-100 flex items-center gap-1.5">
+              <Search size={13} className="text-violet-300" /> Safe Public Webpage Fetch
+            </div>
+            <div className="flex gap-2">
+              <input
+                id="aura-browser-fetch-url"
+                name="browser-fetch-url"
+                value={fetchUrl}
+                onChange={(e) => setFetchUrl(e.target.value)}
+                placeholder="https://example.com/news"
+                className="flex-1 rounded-xl bg-slate-950/60 border border-slate-400/15 px-3 py-2 text-xs text-slate-100 outline-none"
+              />
+              <button
+                type="button"
+                disabled={fetchBusy}
+                onClick={() => void handleFetchPage()}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                style={{ background: 'linear-gradient(135deg, #0ea5e9, #7c3aed)' }}
+              >
+                {fetchBusy ? 'Fetching…' : 'Fetch'}
+              </button>
+            </div>
+            {fetchOutput && (
+              <pre className="aura-scroll max-h-36 overflow-y-auto whitespace-pre-wrap rounded-xl bg-slate-950/70 border border-slate-400/10 p-2.5 text-[11px] font-mono text-slate-300">
+                {fetchOutput}
+              </pre>
+            )}
+          </AuraCard>
+        </div>
+      </section>
 
       {/* Live Browser Playbooks Section (wired to /v1/assistant/browser/playbooks) */}
       <section className="space-y-3">
