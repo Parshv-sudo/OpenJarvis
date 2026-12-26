@@ -107,12 +107,21 @@ class ProfileManager:
         user_dir = self.profile_dir(name)
         pw = sync_playwright().start()
         try:
-            context = pw.chromium.launch_persistent_context(
-                user_data_dir=str(user_dir),
-                headless=headless,
-                viewport=viewport or {"width": 1280, "height": 800},
-                accept_downloads=False,
-            )
+            launch_kwargs: dict[str, Any] = {
+                "user_data_dir": str(user_dir),
+                "headless": headless,
+                "accept_downloads": False,
+            }
+            if headless:
+                launch_kwargs["viewport"] = viewport or {"width": 1280, "height": 800}
+            else:
+                launch_kwargs["no_viewport"] = True
+            # Prefer real installed Google Chrome when available so portals that
+            # stall on Playwright's bundled Chromium (e.g. TOTP/SSO checks) work cleanly.
+            try:
+                context = pw.chromium.launch_persistent_context(channel="chrome", **launch_kwargs)
+            except Exception:
+                context = pw.chromium.launch_persistent_context(**launch_kwargs)
             context.set_default_timeout(timeout_ms)
             return pw, context
         except Exception:

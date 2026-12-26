@@ -63,6 +63,9 @@ def vault_init(providers: tuple[str, ...], with_recovery: bool) -> None:
     recovery: str | None = None
     if with_recovery:
         p1 = getpass.getpass("Recovery passphrase (min 12 chars): ")
+        if len(p1) < 12:
+            console.print("[red]Recovery passphrase must be at least 12 characters.[/red]")
+            sys.exit(1)
         p2 = getpass.getpass("Confirm recovery passphrase: ")
         if p1 != p2:
             console.print("[red]Passphrases do not match.[/red]")
