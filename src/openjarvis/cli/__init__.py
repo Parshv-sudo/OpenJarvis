@@ -77,6 +77,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.add_cmd import add
     from openjarvis.cli.agent_cmd import agent
     from openjarvis.cli.ask import ask
+    from openjarvis.cli.audit_cmd import audit
     from openjarvis.cli.channel_cmd import channel
     from openjarvis.cli.channels_cmd import channels
     from openjarvis.cli.chat_cmd import chat
@@ -99,6 +100,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     from openjarvis.cli.self_update_cmd import self_update
     from openjarvis.cli.serve import serve
     from openjarvis.cli.skill_cmd import skill
+    from openjarvis.cli.tasks_cmd import tasks
     from openjarvis.cli.telemetry_cmd import telemetry
     from openjarvis.cli.tool_cmd import tool
     from openjarvis.cli.vault_cmd import vault
@@ -106,6 +108,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
 
     cli.add_command(init, "init")
     cli.add_command(ask, "ask")
+    cli.add_command(audit, "audit")
     cli.add_command(chat, "chat")
     cli.add_command(serve, "serve")
     cli.add_command(model, "model")
@@ -118,6 +121,7 @@ if not _DATA_BOUNDARY_BOOTSTRAP:
     cli.add_command(agent, "agents")
     cli.add_command(workflow, "workflow")
     cli.add_command(skill, "skill")
+    cli.add_command(tasks, "tasks")
     cli.add_command(start, "start")
     cli.add_command(stop, "stop")
     cli.add_command(restart, "restart")

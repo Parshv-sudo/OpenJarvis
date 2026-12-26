@@ -52,24 +52,33 @@ def scheduler() -> None:
 )
 @click.option("--agent", default="simple", help="Agent to use for execution.")
 @click.option("--tools", default="", help="Comma-separated tool names.")
+@click.option(
+    "--timezone",
+    "tz_name",
+    default=None,
+    help="IANA timezone for cron expressions (defaults to host local timezone).",
+)
 def scheduler_create(
     prompt: str,
     schedule_type: str,
     schedule_value: str,
     agent: str,
     tools: str,
+    tz_name: str | None,
 ) -> None:
     """Create a new scheduled task."""
     console = Console()
     store = _get_store()
     try:
         sched = _get_scheduler(store)
+        metadata = {"timezone": tz_name} if tz_name else {}
         task = sched.create_task(
             prompt=prompt,
             schedule_type=schedule_type,
             schedule_value=schedule_value,
             agent=agent,
             tools=tools,
+            metadata=metadata,
         )
         console.print(f"[green]Created task {task.id}[/green]")
         console.print(f"  Type: {task.schedule_type}")

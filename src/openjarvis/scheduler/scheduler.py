@@ -96,11 +96,17 @@ class TaskScheduler:
         *,
         poll_interval: int = 60,
         bus: Any = None,
+        failure_alerter: Any = None,
+        audit_log: Any = None,
+        on_tick: Any = None,
     ) -> None:
         self._store = store
         self._system = system
         self._poll_interval = poll_interval
         self._bus = bus
+        self._failure_alerter = failure_alerter
+        self._audit_log = audit_log
+        self._on_tick = on_tick
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -198,8 +204,27 @@ class TaskScheduler:
                 for task_dict in due:
                     task = ScheduledTask.from_dict(task_dict)
                     self._execute_task(task)
-            except Exception:
+            except Exception as exc:
                 logger.exception("Scheduler poll error")
+                if self._failure_alerter is not None:
+                    self._failure_alerter.notify(
+                        component="scheduler",
+                        action="poll_loop",
+                        error=exc,
+                        initiator="scheduler",
+                    )
+            if self._on_tick is not None:
+                try:
+                    self._on_tick()
+                except Exception as exc:
+                    logger.exception("Scheduler on_tick hook error")
+                    if self._failure_alerter is not None:
+                        self._failure_alerter.notify(
+                            component="scheduler",
+                            action="on_tick",
+                            error=exc,
+                            initiator="scheduler",
+                        )
             self._stop_event.wait(timeout=self._poll_interval)
 
     def _execute_task(self, task: ScheduledTask) -> None:
@@ -245,8 +270,27 @@ class TaskScheduler:
         except Exception as exc:
             error_text = str(exc)
             logger.error("Task %s failed: %s", task.id, exc)
+            if self._failure_alerter is not None:
+                self._failure_alerter.notify(
+                    component="scheduler",
+                    action=f"task.{task.id}",
+                    error=exc,
+                    initiator="scheduler",
+                    why=task.prompt[:120],
+                )
 
         finished_at = _now_iso()
+        if self._audit_log is not None and success:
+            try:
+                self._audit_log.record(
+                    event_type="scheduled_task",
+                    action=f"scheduler.task.{task.id}",
+                    initiator="scheduler",
+                    status="ok",
+                    why=task.prompt[:120],
+                )
+            except Exception as audit_exc:
+                logger.error("Audit log error for task %s: %s", task.id, audit_exc)
 
         # Log the run
         with self._lock:
@@ -326,7 +370,8 @@ class TaskScheduler:
 
         if now.tzinfo is None:
             now = now.replace(tzinfo=timezone.utc)
-        local_now = now.astimezone(ZoneInfo(timezone_name)) if timezone_name else now
+        # Default to host local timezone (never silently UTC) when unset.
+        local_now = now.astimezone(ZoneInfo(timezone_name)) if timezone_name else now.astimezone()
         next_local = croniter(cron_expr, local_now).get_next(datetime)
         if next_local.tzinfo is None:
             next_local = next_local.replace(tzinfo=local_now.tzinfo)
