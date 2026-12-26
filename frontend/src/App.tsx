@@ -2,9 +2,8 @@ import { useEffect, useState, useCallback, useRef } from 'react';
 import { Routes, Route } from 'react-router';
 import { Layout } from './components/Layout';
 import { ChatPage } from './pages/ChatPage';
-import { WhiteboardPage } from './pages/WhiteboardPage';
+import { AuraApp } from './aura/AuraApp';
 import { DashboardPage } from './pages/DashboardPage';
-import { SettingsPage } from './pages/SettingsPage';
 import { GetStartedPage } from './pages/GetStartedPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { DataSourcesPage } from './pages/DataSourcesPage';
@@ -193,12 +192,22 @@ export default function App() {
     <>
       <UpdateChecker />
       <Routes>
-        {/* Full-bleed Stitch Obsidian HUD Whiteboard (desktop + mobile PWA) */}
-        <Route index element={<WhiteboardPage />} />
+        {/* AURA (Voxis-inspired) Personal AI OS — 11 full-bleed routes */}
+        <Route index element={<AuraApp />} />
+        <Route path="assistant" element={<AuraApp />} />
+        <Route path="agenda" element={<AuraApp />} />
+        <Route path="tasks" element={<AuraApp />} />
+        <Route path="projects" element={<AuraApp />} />
+        <Route path="inbox" element={<AuraApp />} />
+        <Route path="intelligence" element={<AuraApp />} />
+        <Route path="memory" element={<AuraApp />} />
+        <Route path="audit" element={<AuraApp />} />
+        <Route path="integrations" element={<AuraApp />} />
+        <Route path="settings" element={<AuraApp />} />
+        {/* Legacy routes preserved */}
         <Route element={<Layout />}>
           <Route path="chat" element={<ChatPage />} />
           <Route path="dashboard" element={<DashboardPage />} />
-          <Route path="settings" element={<SettingsPage />} />
           <Route path="get-started" element={<GetStartedPage />} />
           <Route path="data-sources" element={<DataSourcesPage />} />
           <Route path="agents" element={<AgentsPage />} />

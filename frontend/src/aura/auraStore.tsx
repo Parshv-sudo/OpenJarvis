@@ -1,0 +1,901 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch, transcribeAudio } from '../lib/api';
+import {
+  INITIAL_MESSAGES,
+  SAMPLE_AUDIT_ENTRIES,
+  SAMPLE_CONFLICTS,
+  SAMPLE_EMAILS,
+  SAMPLE_EVENTS,
+  SAMPLE_INSIGHTS,
+  SAMPLE_INTEGRATIONS,
+  SAMPLE_MEMORIES,
+  SAMPLE_PROJECTS,
+  SAMPLE_TASKS,
+} from './sampleData';
+import type {
+  ApprovalRequest,
+  AuraAuditEntry,
+  AuraConflict,
+  AuraEmail,
+  AuraEvent,
+  AuraInsight,
+  AuraIntegration,
+  AuraMemory,
+  AuraMessage,
+  AuraProject,
+  AuraStatus,
+  AuraTask,
+  PriorityLevel,
+  VoiceState,
+} from './types';
+
+interface AuditReportSummary {
+  period: string;
+  total_events: number;
+  failure_count: number;
+  chain_verified: boolean;
+  markdown: string;
+}
+
+export interface AuraContextValue {
+  demoMode: boolean;
+  setDemoMode: (v: boolean) => void;
+  loading: boolean;
+  error: string;
+  refreshAll: () => Promise<void>;
+
+  status: AuraStatus | null;
+  playbooks: string[];
+  auditSummary: AuditReportSummary | null;
+
+  tasks: AuraTask[];
+  events: AuraEvent[];
+  conflicts: AuraConflict[];
+  insights: AuraInsight[];
+  projects: AuraProject[];
+  emails: AuraEmail[];
+  memories: AuraMemory[];
+  auditEntries: AuraAuditEntry[];
+  integrations: AuraIntegration[];
+  messages: AuraMessage[];
+
+  voiceState: VoiceState;
+  autoPause: boolean;
+  setAutoPause: (v: boolean) => void;
+  continuousMode: boolean;
+  setContinuousMode: (v: boolean) => void;
+  lastTranscript: string;
+  voiceFeedback: string;
+  voiceFeedbackKind: 'idle' | 'ok' | 'warn' | 'llm';
+  toggleVoice: () => Promise<void>;
+  toggleMute: () => void;
+  interruptSpeaking: () => void;
+
+  submitCommand: (text: string, priority?: PriorityLevel) => Promise<{ route: string; intent: string | null; message: string }>;
+  addTask: (title: string, priority: PriorityLevel, area?: string, project?: string) => Promise<void>;
+  completeTask: (id: string) => Promise<void>;
+  postponeTask: (id: string, hours?: number) => Promise<void>;
+  updateInsightStatus: (id: string, status: AuraInsight['status']) => void;
+  resolveConflict: (conflictId: string, optionId: string) => void;
+  sendEmailWithApproval: (emailId: string, draftBody: string) => void;
+  approveMemory: (id: string, approved: boolean) => void;
+  updateMemoryValue: (id: string, value: string) => void;
+  deleteMemory: (id: string) => void;
+  addMemory: (label: string, value: string, category: AuraMemory['category']) => void;
+
+  pendingApproval: ApprovalRequest | null;
+  requestApproval: (req: Omit<ApprovalRequest, 'id'>) => void;
+  closeApproval: (approved: boolean) => void;
+  toastBanner: string;
+  dismissToast: () => void;
+  notificationsCount: number;
+}
+
+const AuraContext = createContext<AuraContextValue | null>(null);
+
+const DEMO_STORAGE_KEY = 'aura-demo-mode';
+
+function nowTime(): string {
+  return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+export function AuraProvider({ children }: { children: React.ReactNode }) {
+  const [demoMode, setDemoModeState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(DEMO_STORAGE_KEY);
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [status, setStatus] = useState<AuraStatus | null>(null);
+  const [playbooks, setPlaybooks] = useState<string[]>([]);
+  const [auditSummary, setAuditSummary] = useState<AuditReportSummary | null>(null);
+  const [liveTasks, setLiveTasks] = useState<AuraTask[]>([]);
+
+  const [sampleTasks, setSampleTasks] = useState<AuraTask[]>(SAMPLE_TASKS);
+  const [events] = useState<AuraEvent[]>(SAMPLE_EVENTS);
+  const [conflicts, setConflicts] = useState<AuraConflict[]>(SAMPLE_CONFLICTS);
+  const [insights, setInsights] = useState<AuraInsight[]>(SAMPLE_INSIGHTS);
+  const [projects] = useState<AuraProject[]>(SAMPLE_PROJECTS);
+  const [emails, setEmails] = useState<AuraEmail[]>(SAMPLE_EMAILS);
+  const [memories, setMemories] = useState<AuraMemory[]>(SAMPLE_MEMORIES);
+  const [sessionAudit, setSessionAudit] = useState<AuraAuditEntry[]>([]);
+  const [messages, setMessages] = useState<AuraMessage[]>(INITIAL_MESSAGES);
+
+  // Voice state
+  const [voiceState, setVoiceState] = useState<VoiceState>('idle');
+  const [autoPause, setAutoPause] = useState(true);
+  const [continuousMode, setContinuousMode] = useState(false);
+  const [lastTranscript, setLastTranscript] = useState('');
+  const [voiceFeedback, setVoiceFeedback] = useState('Ready to assist.');
+  const [voiceFeedbackKind, setVoiceFeedbackKind] = useState<'idle' | 'ok' | 'warn' | 'llm'>('idle');
+
+  const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
+  const [toastBanner, setToastBanner] = useState('');
+
+  const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+
+  const setDemoMode = useCallback((v: boolean) => {
+    setDemoModeState(v);
+    try {
+      localStorage.setItem(DEMO_STORAGE_KEY, v ? '1' : '0');
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+
+  const pushAudit = useCallback((entry: Omit<AuraAuditEntry, 'id' | 'timestamp'>) => {
+    setSessionAudit((prev) => [
+      {
+        ...entry,
+        id: `live-aud-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: `Today · ${nowTime()}`,
+      },
+      ...prev,
+    ]);
+  }, []);
+
+  const notify = useCallback((msg: string) => {
+    setToastBanner(msg);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    setError('');
+    try {
+      const [sRes, tRes, pbRes, audRes] = await Promise.all([
+        apiFetch('/v1/assistant/status'),
+        apiFetch('/v1/assistant/tasks?include_done=true'),
+        apiFetch('/v1/assistant/browser/playbooks'),
+        apiFetch('/v1/assistant/audit/report?period=weekly'),
+      ]);
+      if (sRes.ok) setStatus(await sRes.json());
+      if (tRes.ok) {
+        const j = await tRes.json();
+        const mapped: AuraTask[] = (j.tasks ?? []).map((t: Record<string, unknown>) => ({
+          id: String(t.id),
+          title: String(t.title),
+          area: String(t.area ?? 'general'),
+          project: t.project ? String(t.project) : undefined,
+          priority: (['urgent', 'high', 'normal', 'low'].includes(String(t.priority))
+            ? String(t.priority)
+            : 'normal') as PriorityLevel,
+          status: t.status === 'done' ? 'done' : 'pending',
+          due_at_utc: t.due_at_utc ? String(t.due_at_utc) : null,
+          postpone_count: Number(t.postpone_count ?? 0),
+          needs_review: Boolean(t.needs_review),
+          isLive: true,
+        }));
+        setLiveTasks(mapped);
+      }
+      if (pbRes.ok) {
+        const p = await pbRes.json();
+        setPlaybooks(p.playbooks ?? []);
+      }
+      if (audRes.ok) {
+        setAuditSummary(await audRes.json());
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to reach local backend (127.0.0.1:8000).');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  const stopMedia = useCallback(() => {
+    try {
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        recorderRef.current.stop();
+      }
+    } catch {
+      // ignore
+    }
+    recorderRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => () => stopMedia(), [stopMedia]);
+
+  const requestApproval = useCallback((req: Omit<ApprovalRequest, 'id'>) => {
+    setPendingApproval({ ...req, id: `apr-${Date.now()}` });
+  }, []);
+
+  const closeApproval = useCallback(
+    (approved: boolean) => {
+      if (!pendingApproval) return;
+      const current = pendingApproval;
+      setPendingApproval(null);
+      if (approved) {
+        current.onApprove();
+        pushAudit({
+          action: current.actionType,
+          trigger: 'User approval modal',
+          reason: current.title,
+          dataAccessed: current.changes,
+          status: 'ok',
+          approvalStatus: 'approved',
+        });
+      } else {
+        current.onDeny?.();
+        pushAudit({
+          action: current.actionType,
+          trigger: 'User approval modal',
+          reason: `Denied: ${current.title}`,
+          dataAccessed: [],
+          status: 'blocked',
+          approvalStatus: 'denied',
+        });
+        notify(`Cancelled: ${current.title}`);
+      }
+    },
+    [pendingApproval, pushAudit, notify],
+  );
+
+  const addTask = useCallback(
+    async (title: string, priority: PriorityLevel, area = 'general', project?: string) => {
+      const clean = title.trim();
+      if (!clean) return;
+      try {
+        const res = await apiFetch('/v1/assistant/tasks', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: clean, priority, area, project: project ?? '' }),
+        });
+        if (res.ok) {
+          pushAudit({
+            action: 'tasks.create',
+            trigger: 'User input',
+            reason: `Saved task "${clean}" locally`,
+            dataAccessed: ['tasks.db'],
+            status: 'ok',
+            approvalStatus: 'not_required',
+          });
+          await refreshAll();
+          notify(`Task added locally: ${clean}`);
+          return;
+        }
+      } catch {
+        // Fallback to session preview only when backend unreachable
+      }
+      if (demoMode) {
+        setSampleTasks((prev) => [
+          {
+            id: `demo-tk-${Date.now()}`,
+            title: clean,
+            area,
+            project,
+            priority,
+            status: 'pending',
+            due_at_utc: null,
+            dueLabel: 'Added in session',
+            postpone_count: 0,
+            needs_review: false,
+          },
+          ...prev,
+        ]);
+        notify(`Task queued (preview): ${clean}`);
+      }
+    },
+    [demoMode, notify, pushAudit, refreshAll],
+  );
+
+  const completeTask = useCallback(
+    async (id: string) => {
+      const liveMatch = liveTasks.find((t) => t.id === id);
+      if (liveMatch) {
+        const res = await apiFetch(`/v1/assistant/tasks/${id}/done`, { method: 'POST' });
+        if (res.ok) {
+          pushAudit({
+            action: 'tasks.complete',
+            trigger: 'User click',
+            reason: `Completed "${liveMatch.title}"`,
+            dataAccessed: [`task:${id}`],
+            status: 'ok',
+            approvalStatus: 'not_required',
+          });
+          await refreshAll();
+        }
+        return;
+      }
+      setSampleTasks((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, status: 'done', progress: 100 } : t)),
+      );
+      notify('Task marked complete.');
+    },
+    [liveTasks, notify, pushAudit, refreshAll],
+  );
+
+  const postponeTask = useCallback(
+    async (id: string, hours = 24) => {
+      const liveMatch = liveTasks.find((t) => t.id === id);
+      if (liveMatch) {
+        const res = await apiFetch(`/v1/assistant/tasks/${id}/postpone`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ hours }),
+        });
+        if (res.ok) {
+          pushAudit({
+            action: 'tasks.postpone',
+            trigger: 'User click',
+            reason: `Postponed "${liveMatch.title}" by ${hours}h`,
+            dataAccessed: [`task:${id}`],
+            status: 'ok',
+            approvalStatus: 'not_required',
+          });
+          await refreshAll();
+        }
+        return;
+      }
+      setSampleTasks((prev) =>
+        prev.map((t) => {
+          if (t.id !== id) return t;
+          const nextCount = t.postpone_count + 1;
+          return {
+            ...t,
+            postpone_count: nextCount,
+            needs_review: nextCount >= 3,
+            dueLabel: `Postponed +${hours}h`,
+          };
+        }),
+      );
+      notify(`Postponed by ${hours}h.`);
+    },
+    [liveTasks, notify, pushAudit, refreshAll],
+  );
+
+  const submitCommand = useCallback(
+    async (raw: string, priority: PriorityLevel = 'normal') => {
+      const text = raw.trim();
+      if (!text) return { route: 'idle', intent: null, message: '' };
+
+      setLastTranscript(text);
+      setVoiceState('processing');
+      setVoiceFeedback('Processing your request...');
+      setVoiceFeedbackKind('llm');
+
+      setMessages((prev) => [
+        ...prev,
+        { id: `u-${Date.now()}`, role: 'user', content: text, timestamp: nowTime() },
+      ]);
+
+      try {
+        const res = await apiFetch('/v1/assistant/voice/route', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            route: 'deterministic' | 'needs_confirm' | 'llm';
+            intent: string | null;
+            message: string;
+          };
+
+          if (data.route === 'needs_confirm') {
+            setVoiceState('idle');
+            setVoiceFeedback(data.message);
+            setVoiceFeedbackKind('warn');
+            pushAudit({
+              action: `voice.block (${data.intent ?? 'risky'})`,
+              trigger: 'Voice / Command bar',
+              reason: 'Blocked risky action from voice-only execution',
+              dataAccessed: ['approval_gate'],
+              status: 'blocked',
+              approvalStatus: 'pending',
+            });
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `a-${Date.now()}`,
+                role: 'assistant',
+                content: data.message,
+                timestamp: nowTime(),
+                route: 'needs_confirm',
+                toolsUsed: ['approval_gate'],
+              },
+            ]);
+            return data;
+          }
+
+          if (data.route === 'deterministic') {
+            setVoiceState('speaking');
+            setVoiceFeedback(data.message);
+            setVoiceFeedbackKind('ok');
+            if (data.intent === 'mute_mic') {
+              stopMedia();
+              setVoiceState('muted');
+            } else if (data.intent === 'unmute_mic') {
+              setVoiceState('idle');
+            } else {
+              setTimeout(() => {
+                setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
+              }, 1600);
+            }
+            pushAudit({
+              action: `voice.route (${data.intent ?? 'local'})`,
+              trigger: 'Voice / Command bar',
+              reason: 'Handled deterministically without calling Ollama',
+              dataAccessed: ['tasks.db'],
+              status: 'ok',
+              approvalStatus: 'not_required',
+            });
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `a-${Date.now()}`,
+                role: 'assistant',
+                content: data.message,
+                timestamp: nowTime(),
+                route: 'deterministic',
+                toolsUsed: data.intent ? [data.intent] : ['router'],
+              },
+            ]);
+            return data;
+          }
+
+          // Otherwise if user typed a normal note/prompt, call local /v1/chat/completions or keep ready
+          try {
+            const llmRes = await apiFetch('/v1/chat/completions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: status?.model ?? 'qwen3.5:4b',
+                messages: [{ role: 'user', content: text }],
+                stream: false,
+              }),
+            });
+            if (llmRes.ok) {
+              const llmJson = await llmRes.json();
+              const reply =
+                llmJson?.choices?.[0]?.message?.content ??
+                'Local model returned an empty response.';
+              setVoiceState('speaking');
+              setVoiceFeedback('Speaking local response...');
+              setVoiceFeedbackKind('ok');
+              setMessages((prev) => [
+                ...prev,
+                {
+                  id: `a-${Date.now()}`,
+                  role: 'assistant',
+                  content: String(reply),
+                  timestamp: nowTime(),
+                  route: 'llm',
+                  toolsUsed: [`ollama:${status?.model ?? 'qwen3.5:4b'}`],
+                },
+              ]);
+              setTimeout(() => {
+                setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
+                setVoiceFeedback('Ready to assist.');
+              }, 1800);
+              return { route: 'llm', intent: null, message: String(reply) };
+            }
+          } catch {
+            // Fall through to clean local guidance
+          }
+
+          // Safe local fallback message
+          const fallbackMsg = `Saved note ready — you can also add “${text}” (${priority}) to Tasks.`;
+          setVoiceState('idle');
+          setVoiceFeedback(data.message);
+          setVoiceFeedbackKind('llm');
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `a-${Date.now()}`,
+              role: 'assistant',
+              content: `${data.message} ${fallbackMsg}`,
+              timestamp: nowTime(),
+              route: 'llm',
+              toolsUsed: ['local_router'],
+            },
+          ]);
+          return data;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Local backend unreachable.';
+        setVoiceState('idle');
+        setVoiceFeedback(msg);
+        setVoiceFeedbackKind('warn');
+        pushAudit({
+          action: 'voice.route',
+          trigger: 'Voice / Command bar',
+          reason: 'Failed contacting local server',
+          dataAccessed: [],
+          status: 'failed',
+          approvalStatus: 'not_required',
+          error: msg,
+        });
+        return { route: 'error', intent: null, message: msg };
+      }
+      setVoiceState('idle');
+      return { route: 'idle', intent: null, message: '' };
+    },
+    [pushAudit, status?.model, stopMedia],
+  );
+
+  const toggleMute = useCallback(() => {
+    if (voiceState === 'muted') {
+      setVoiceState('idle');
+      setVoiceFeedback('Ready to assist.');
+      setVoiceFeedbackKind('idle');
+    } else {
+      stopMedia();
+      setVoiceState('muted');
+      setVoiceFeedback('Microphone muted · Capture stopped.');
+      setVoiceFeedbackKind('warn');
+    }
+  }, [stopMedia, voiceState]);
+
+  const interruptSpeaking = useCallback(() => {
+    if (voiceState === 'speaking') {
+      setVoiceState('idle');
+      setVoiceFeedback('Response interrupted · Ready to assist.');
+      setVoiceFeedbackKind('idle');
+      setMessages((prev) =>
+        prev.map((m, i) => (i === prev.length - 1 && m.role === 'assistant' ? { ...m, interrupted: true } : m)),
+      );
+    }
+  }, [voiceState]);
+
+  const toggleVoice = useCallback(async () => {
+    if (voiceState === 'muted') return;
+    if (voiceState === 'speaking') {
+      interruptSpeaking();
+      return;
+    }
+    if (voiceState === 'listening') {
+      // Stop recording and attempt local RAM-only Whisper transcription if available
+      const rec = recorderRef.current;
+      if (rec && rec.state !== 'inactive') {
+        rec.stop();
+        return;
+      }
+      stopMedia();
+      setVoiceState('idle');
+      setVoiceFeedback('Ready to assist.');
+      setVoiceFeedbackKind('idle');
+      return;
+    }
+
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setVoiceFeedback('Microphone API unavailable — use text input or Spacebar command.');
+        setVoiceFeedbackKind('warn');
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      chunksRef.current = [];
+      setVoiceState('listening');
+      setVoiceFeedback('Listening...');
+      setVoiceFeedbackKind('llm');
+
+      if (typeof MediaRecorder !== 'undefined') {
+        const rec = new MediaRecorder(stream);
+        recorderRef.current = rec;
+        rec.ondataavailable = (ev) => {
+          if (ev.data.size > 0) chunksRef.current.push(ev.data);
+        };
+        rec.onstop = async () => {
+          const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' });
+          chunksRef.current = [];
+          stream.getTracks().forEach((tr) => tr.stop());
+          streamRef.current = null;
+          recorderRef.current = null;
+
+          if (blob.size < 400) {
+            setVoiceState('idle');
+            setVoiceFeedback('No audio captured · Ready to assist.');
+            setVoiceFeedbackKind('idle');
+            return;
+          }
+          setVoiceState('processing');
+          setVoiceFeedback('Transcribing locally on CPU (0 MiB VRAM)...');
+          try {
+            const res = await transcribeAudio(blob);
+            if (res.text?.trim()) {
+              await submitCommand(res.text.trim());
+            } else {
+              setVoiceState('idle');
+              setVoiceFeedback('No speech detected · Ready to assist.');
+              setVoiceFeedbackKind('idle');
+            }
+          } catch {
+            setVoiceState('idle');
+            setVoiceFeedback('Local Whisper STT is not loaded yet — type your command below.');
+            setVoiceFeedbackKind('warn');
+          }
+        };
+        rec.start();
+      }
+    } catch {
+      setVoiceState('idle');
+      setVoiceFeedback('Microphone permission denied — use the text bar below.');
+      setVoiceFeedbackKind('warn');
+    }
+  }, [interruptSpeaking, stopMedia, submitCommand, voiceState]);
+
+  const updateInsightStatus = useCallback(
+    (id: string, next: AuraInsight['status']) => {
+      setInsights((prev) => prev.map((it) => (it.id === id ? { ...it, status: next } : it)));
+      notify(`Insight marked ${next}.`);
+    },
+    [notify],
+  );
+
+  const resolveConflict = useCallback(
+    (conflictId: string, optionId: string) => {
+      const cf = conflicts.find((c) => c.id === conflictId);
+      const opt = cf?.options.find((o) => o.id === optionId);
+      if (!cf || !opt) return;
+      requestApproval({
+        title: `Approve schedule update: ${opt.label}`,
+        actionType: 'calendar.reschedule',
+        summary: cf.explanation,
+        changes: [
+          `Keep: ${cf.eventA.title} (${cf.eventA.time})`,
+          `Action: ${opt.label}`,
+          `Detail: ${opt.detail}`,
+        ],
+        riskLevel: 'high',
+        requireStepUpNote: 'Consequential calendar changes require explicit confirmation.',
+        onApprove: () => {
+          setConflicts((prev) =>
+            prev.map((c) => (c.id === conflictId ? { ...c, resolvedOption: opt.label } : c)),
+          );
+          notify(`Confirmed: ${opt.label}`);
+        },
+      });
+    },
+    [conflicts, notify, requestApproval],
+  );
+
+  const sendEmailWithApproval = useCallback(
+    (emailId: string, draftBody: string) => {
+      const email = emails.find((e) => e.id === emailId);
+      if (!email) return;
+      requestApproval({
+        title: `Send email reply to ${email.sender}`,
+        actionType: 'gmail.send',
+        summary: `Re: ${email.subject}`,
+        changes: [
+          `To: ${email.senderEmail}`,
+          `Draft length: ${draftBody.length} characters`,
+          'Explicit non-voice approval enforced before transmission.',
+        ],
+        riskLevel: 'high',
+        requireStepUpNote: 'Fresh confirmation required before sending outgoing mail.',
+        onApprove: () => {
+          setEmails((prev) =>
+            prev.map((e) =>
+              e.id === emailId ? { ...e, sent: true, suggestedDraft: draftBody, read: true } : e,
+            ),
+          );
+          notify(`Approved & queued reply to ${email.sender}.`);
+        },
+      });
+    },
+    [emails, notify, requestApproval],
+  );
+
+  const approveMemory = useCallback(
+    (id: string, approved: boolean) => {
+      const target = memories.find((m) => m.id === id);
+      if (!target) return;
+      if (approved) {
+        requestApproval({
+          title: `Save memory: ${target.label}`,
+          actionType: 'memory.approve',
+          summary: target.value,
+          changes: [`Category: ${target.category}`, 'Persists in selective long-term memory'],
+          riskLevel: 'medium',
+          onApprove: () => {
+            setMemories((prev) =>
+              prev.map((m) =>
+                m.id === id
+                  ? { ...m, approved: true, history: [...m.history, `Approved today at ${nowTime()}`] }
+                  : m,
+              ),
+            );
+            notify(`Memory approved: ${target.label}`);
+          },
+        });
+      } else {
+        setMemories((prev) =>
+          prev.map((m) =>
+            m.id === id ? { ...m, approved: false, history: [...m.history, `Paused at ${nowTime()}`] } : m,
+          ),
+        );
+      }
+    },
+    [memories, notify, requestApproval],
+  );
+
+  const updateMemoryValue = useCallback(
+    (id: string, value: string) => {
+      setMemories((prev) =>
+        prev.map((m) =>
+          m.id === id ? { ...m, value, history: [...m.history, `Edited today at ${nowTime()}`] } : m,
+        ),
+      );
+      notify('Memory updated.');
+    },
+    [notify],
+  );
+
+  const deleteMemory = useCallback(
+    (id: string) => {
+      const target = memories.find((m) => m.id === id);
+      if (!target) return;
+      requestApproval({
+        title: `Delete memory: ${target.label}`,
+        actionType: 'memory.delete',
+        summary: 'Removes this entry from AURA long-term memory.',
+        changes: [target.value],
+        riskLevel: 'medium',
+        onApprove: () => {
+          setMemories((prev) => prev.filter((m) => m.id !== id));
+          notify(`Deleted memory: ${target.label}`);
+        },
+      });
+    },
+    [memories, notify, requestApproval],
+  );
+
+  const addMemory = useCallback(
+    (label: string, value: string, category: AuraMemory['category']) => {
+      requestApproval({
+        title: `Add new memory: ${label}`,
+        actionType: 'memory.create',
+        summary: value,
+        changes: [`Category: ${category}`, 'Requires explicit Tier-3 approval'],
+        riskLevel: 'medium',
+        onApprove: () => {
+          setMemories((prev) => [
+            {
+              id: `mem-${Date.now()}`,
+              category,
+              label,
+              value,
+              approved: true,
+              source: 'User Created',
+              createdAt: 'Today',
+              history: [`Created & approved today at ${nowTime()}`],
+            },
+            ...prev,
+          ]);
+          notify(`Memory saved: ${label}`);
+        },
+      });
+    },
+    [notify, requestApproval],
+  );
+
+  const tasks = useMemo(() => {
+    if (!demoMode) return liveTasks;
+    return [...liveTasks, ...sampleTasks];
+  }, [demoMode, liveTasks, sampleTasks]);
+
+  const auditEntries = useMemo(() => {
+    if (!demoMode) return sessionAudit;
+    return [...sessionAudit, ...SAMPLE_AUDIT_ENTRIES];
+  }, [demoMode, sessionAudit]);
+
+  const integrations = useMemo<AuraIntegration[]>(() => {
+    return SAMPLE_INTEGRATIONS.map((item) => {
+      if (item.id === 'int-ollama' && status) {
+        return {
+          ...item,
+          status: 'connected',
+          description: `Local inference running ${status.model} at JARVIS_NUM_CTX=${status.num_ctx}. Cloud fallback disabled.`,
+          lastSync: 'Online · Local Only',
+        };
+      }
+      if (item.id === 'int-whisper' && status) {
+        return {
+          ...item,
+          status: 'local_ready',
+          description: `RAM-only audio transcription on ${status.voice.device.toUpperCase()} (${status.voice.compute_type}, ${status.voice.vram_mib} MiB VRAM).`,
+        };
+      }
+      return item;
+    });
+  }, [status]);
+
+  const notificationsCount = useMemo(() => {
+    const activeConflicts = demoMode ? conflicts.filter((c) => !c.resolvedOption).length : 0;
+    const unreadEmails = demoMode ? emails.filter((e) => !e.read).length : 0;
+    const pendingMem = demoMode ? memories.filter((m) => !m.approved).length : 0;
+    return activeConflicts + unreadEmails + pendingMem;
+  }, [conflicts, demoMode, emails, memories]);
+
+  const value: AuraContextValue = {
+    demoMode,
+    setDemoMode,
+    loading,
+    error,
+    refreshAll,
+    status,
+    playbooks,
+    auditSummary,
+    tasks,
+    events: demoMode ? events : [],
+    conflicts: demoMode ? conflicts : [],
+    insights: demoMode ? insights : [],
+    projects: demoMode ? projects : [],
+    emails: demoMode ? emails : [],
+    memories: demoMode ? memories : [],
+    auditEntries,
+    integrations,
+    messages,
+    voiceState,
+    autoPause,
+    setAutoPause,
+    continuousMode,
+    setContinuousMode,
+    lastTranscript,
+    voiceFeedback,
+    voiceFeedbackKind,
+    toggleVoice,
+    toggleMute,
+    interruptSpeaking,
+    submitCommand,
+    addTask,
+    completeTask,
+    postponeTask,
+    updateInsightStatus,
+    resolveConflict,
+    sendEmailWithApproval,
+    approveMemory,
+    updateMemoryValue,
+    deleteMemory,
+    addMemory,
+    pendingApproval,
+    requestApproval,
+    closeApproval,
+    toastBanner,
+    dismissToast: () => setToastBanner(''),
+    notificationsCount,
+  };
+
+  return <AuraContext.Provider value={value}>{children}</AuraContext.Provider>;
+}
+
+export function useAura() {
+  const ctx = useContext(AuraContext);
+  if (!ctx) throw new Error('useAura must be used inside AuraProvider');
+  return ctx;
+}
