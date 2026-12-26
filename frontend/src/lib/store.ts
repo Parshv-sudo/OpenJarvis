@@ -53,42 +53,17 @@ function generateId(): string {
 }
 
 function loadConversations(): ConversationStore {
+  // Privacy design: do not persist plaintext chat history in browser localStorage.
   try {
-    const raw = localStorage.getItem(CONVERSATIONS_KEY);
-    if (!raw) return { version: 1, conversations: {}, activeId: null };
-    const parsed = JSON.parse(raw);
-    if (parsed.version === 1) {
-      let repaired = false;
-      for (const conversation of Object.values(parsed.conversations ?? {}) as Conversation[]) {
-        for (const message of conversation.messages ?? []) {
-          for (const toolCall of message.toolCalls ?? []) {
-            const argumentsText = serializeToolCallArguments(toolCall.arguments);
-            if (argumentsText !== toolCall.arguments) {
-              toolCall.arguments = argumentsText;
-              repaired = true;
-            }
-          }
-        }
-      }
-      if (repaired) {
-        try {
-          localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(parsed));
-        } catch {
-          // Keep the repaired conversations usable in memory when storage is
-          // read-only or full. A failed best-effort writeback must not make
-          // otherwise readable conversation history disappear from the UI.
-        }
-      }
-      return parsed;
-    }
-    return { version: 1, conversations: {}, activeId: null };
+    localStorage.removeItem(CONVERSATIONS_KEY);
   } catch {
-    return { version: 1, conversations: {}, activeId: null };
+    // Ignore storage access errors.
   }
+  return { version: 1, conversations: {}, activeId: null };
 }
 
-function saveConversations(store: ConversationStore): void {
-  localStorage.setItem(CONVERSATIONS_KEY, JSON.stringify(store));
+function saveConversations(_store: ConversationStore): void {
+  // Intentional no-op: chats remain in memory for the current session only.
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system';

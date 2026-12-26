@@ -1,0 +1,259 @@
+"""REST routes for the local-first Whiteboard PWA & two-way Android sync.
+
+All endpoints live under ``/v1/assistant/*`` (automatically covered by
+``AuthMiddleware`` when ``OPENJARVIS_API_KEY`` is configured). Zero LLM calls
+are made by these deterministic routes.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from openjarvis.audit_log import StructuredAuditLog
+from openjarvis.core.paths import get_config_dir
+from openjarvis.engine.ollama import _default_num_ctx
+from openjarvis.notify import NotificationRouter
+from openjarvis.planner import build_daily_briefing
+from openjarvis.security.local_vault import LocalVault, WindowsHelloProvider
+from openjarvis.tasks import TaskStore
+
+assistant_router = APIRouter(prefix="/v1/assistant", tags=["assistant"])
+
+
+def _db(name: str) -> Path:
+    return get_config_dir() / name
+
+
+class CreateTaskBody(BaseModel):
+    title: str = Field(..., min_length=1, max_length=240)
+    area: str = "general"
+    priority: str = "normal"
+    due_at: str | None = None
+    reminder_at: str | None = None
+    project: str = ""
+    follow_up_minutes: int = 30
+
+
+class PostponeTaskBody(BaseModel):
+    new_due_at: str | None = None
+    hours: int = 24
+
+
+class NotificationActionBody(BaseModel):
+    action: str = Field(..., min_length=1, max_length=40)
+    device: str = "web"
+
+
+@assistant_router.get("/briefing")
+async def get_briefing(hours: float = Query(default=72.0, ge=1.0, le=720.0)) -> dict[str, Any]:
+    tstore = TaskStore(_db("tasks.db"))
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        return build_daily_briefing(
+            task_store=tstore,
+            events=[],
+            audit_log=audit,
+            deadline_hours=hours,
+        )
+    finally:
+        tstore.close()
+        audit.close()
+
+
+@assistant_router.get("/tasks")
+async def list_tasks(include_done: bool = False) -> dict[str, Any]:
+    tstore = TaskStore(_db("tasks.db"))
+    try:
+        items = tstore.list_tasks(include_done=include_done)
+        return {
+            "tasks": [
+                {
+                    "id": t.id,
+                    "title": t.title,
+                    "area": t.area,
+                    "priority": t.priority,
+                    "status": t.status,
+                    "due_at_utc": t.due_at_utc,
+                    "postpone_count": t.postpone_count,
+                    "needs_review": t.needs_relevance_check(tstore.postpone_review_threshold),
+                    "project": t.project,
+                }
+                for t in items
+            ]
+        }
+    finally:
+        tstore.close()
+
+
+@assistant_router.post("/tasks")
+async def create_task(body: CreateTaskBody) -> dict[str, Any]:
+    tstore = TaskStore(_db("tasks.db"))
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        rec = tstore.add_task(
+            body.title,
+            area=body.area,
+            priority=body.priority,
+            due_at=body.due_at,
+            reminder_at=body.reminder_at,
+            project=body.project,
+            follow_up_minutes=body.follow_up_minutes,
+        )
+        audit.record(
+            event_type="task",
+            action="tasks.create",
+            initiator="user_pwa",
+            status="ok",
+            data_accessed=["tasks.db"],
+        )
+        return {"id": rec.id, "title": rec.title, "priority": rec.priority, "due_at_utc": rec.due_at_utc}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        tstore.close()
+        audit.close()
+
+
+@assistant_router.post("/tasks/{task_id}/done")
+async def complete_task(task_id: str) -> dict[str, Any]:
+    tstore = TaskStore(_db("tasks.db"))
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        rec = tstore.complete_task(task_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        audit.record(
+            event_type="task",
+            action="tasks.complete",
+            initiator="user_pwa",
+            status="ok",
+            data_accessed=[f"task:{task_id}"],
+        )
+        return {"id": rec.id, "status": rec.status}
+    finally:
+        tstore.close()
+        audit.close()
+
+
+@assistant_router.post("/tasks/{task_id}/postpone")
+async def postpone_task(task_id: str, body: PostponeTaskBody) -> dict[str, Any]:
+    tstore = TaskStore(_db("tasks.db"))
+    try:
+        existing = tstore.get_task(task_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Task not found")
+        if body.new_due_at:
+            target: str | datetime = body.new_due_at
+        elif existing.due_at_utc:
+            target = datetime.fromisoformat(existing.due_at_utc) + timedelta(hours=max(1, body.hours))
+        else:
+            target = datetime.now(timezone.utc) + timedelta(hours=max(1, body.hours))
+        res = tstore.postpone_task(task_id, target)
+        assert res is not None
+        rec, review = res
+        return {
+            "id": rec.id,
+            "due_at_utc": rec.due_at_utc,
+            "postpone_count": rec.postpone_count,
+            "needs_relevance_check": review,
+        }
+    finally:
+        tstore.close()
+
+
+@assistant_router.get("/reminders/due")
+async def due_reminders() -> dict[str, Any]:
+    tstore = TaskStore(_db("tasks.db"))
+    try:
+        items = tstore.get_due_reminders()
+        return {
+            "reminders": [
+                {
+                    "id": r.id,
+                    "task_id": r.task_id,
+                    "message": r.message,
+                    "priority": r.priority,
+                    "dismiss_count": r.dismiss_count,
+                    "fire_at_utc": r.fire_at_utc,
+                }
+                for r in items
+            ]
+        }
+    finally:
+        tstore.close()
+
+
+@assistant_router.post("/notifications/{notification_id}/action")
+async def notification_action(
+    notification_id: str,
+    body: NotificationActionBody | None = None,
+    action: str | None = Query(default=None),
+    device: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Two-way sync endpoint for both Android ntfy buttons and the PWA dashboard."""
+    chosen_action = (body.action if body else None) or action
+    chosen_device = (body.device if body else None) or device or "android"
+    if not chosen_action:
+        raise HTTPException(status_code=400, detail="'action' is required")
+    tstore = TaskStore(_db("tasks.db"))
+    router = NotificationRouter(_db("notifications.db"), task_store=tstore)
+    try:
+        updated = router.record_action(notification_id, chosen_action, device=chosen_device)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Notification not found")
+        return {
+            "id": updated.id,
+            "status": updated.status,
+            "acted_device": updated.acted_device,
+            "action_taken": updated.action_taken,
+        }
+    finally:
+        router.close()
+        tstore.close()
+
+
+@assistant_router.get("/audit/report")
+async def audit_report(period: str = Query(default="weekly", pattern="^(weekly|monthly)$")) -> dict[str, Any]:
+    audit = StructuredAuditLog(_db("audit_events.db"))
+    try:
+        return audit.generate_report(period=period)
+    finally:
+        audit.close()
+
+
+@assistant_router.get("/browser/playbooks")
+async def list_playbooks() -> dict[str, Any]:
+    pb_dir = get_config_dir() / "playbooks"
+    if not pb_dir.exists():
+        return {"playbooks": [], "playbooks_dir": str(pb_dir)}
+    names = sorted(p.name for p in pb_dir.iterdir() if p.suffix in {".yaml", ".yml"})
+    return {"playbooks": names, "playbooks_dir": str(pb_dir)}
+
+
+@assistant_router.get("/status")
+async def assistant_status() -> dict[str, Any]:
+    vault_info = LocalVault(_db("vault")).info()
+    hello = WindowsHelloProvider().check_availability_detail()
+    return {
+        "engine": "ollama",
+        "model": "qwen3.5:4b",
+        "num_ctx": _default_num_ctx(),
+        "voice": {"device": "cpu", "compute_type": "int8", "vram_mib": 0},
+        "vault": {
+            "initialized": vault_info["initialized"],
+            "unlock_providers": vault_info["unlock_providers"],
+            "totp_enabled": vault_info["totp_enabled"],
+            "risky_totp_stepup": vault_info["risky_totp_stepup"],
+            "windows_hello": hello.status,
+        },
+        "local_only": True,
+        "telemetry_enabled": False,
+    }
+
+
+__all__ = ["assistant_router"]

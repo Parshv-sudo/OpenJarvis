@@ -29,7 +29,11 @@ COMPACT_ELEMENTS_JS = """() => {
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     if (type === 'hidden') continue;
-    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+    const text = (
+      tag === 'select'
+        ? (el.getAttribute('aria-label') || el.getAttribute('name') || el.id || 'dropdown')
+        : (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '')
+    ).trim().replace(/\\s+/g, ' ').slice(0, 60);
     const idAttr = el.id ? '#' + el.id : '';
     const nameAttr = el.getAttribute('name') ? `[name="${el.getAttribute('name')}"]` : '';
     const selector = idAttr || (nameAttr ? tag + nameAttr : tag);
