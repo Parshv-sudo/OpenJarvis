@@ -466,63 +466,73 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
             return data;
           }
 
-          // Otherwise if user typed a normal note/prompt, call local /v1/chat/completions or keep ready
+          // Otherwise call local /v1/chat/completions with an explicit timeout so cold loads never hang silently.
+          const modelName = status?.model ?? 'qwen3.5:4b';
+          setVoiceFeedback(`“${text}” → Asking local ${modelName} (first run may take ~1 min to load)...`);
+          setVoiceFeedbackKind('llm');
           try {
             const llmRes = await apiFetch('/v1/chat/completions', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              signal: AbortSignal.timeout(120_000),
               body: JSON.stringify({
-                model: status?.model ?? 'qwen3.5:4b',
+                model: modelName,
                 messages: [{ role: 'user', content: text }],
                 stream: false,
               }),
             });
             if (llmRes.ok) {
               const llmJson = await llmRes.json();
-              const reply =
+              const reply = String(
                 llmJson?.choices?.[0]?.message?.content ??
-                'Local model returned an empty response.';
-              setVoiceState('speaking');
-              setVoiceFeedback('Speaking local response...');
+                  'Local model returned an empty response.',
+              ).trim();
+              const preview = reply.length > 220 ? `${reply.slice(0, 220)}…` : reply;
+              setVoiceState('idle');
+              setVoiceFeedback(preview);
               setVoiceFeedbackKind('ok');
               setMessages((prev) => [
                 ...prev,
                 {
                   id: `a-${Date.now()}`,
                   role: 'assistant',
-                  content: String(reply),
+                  content: reply,
                   timestamp: nowTime(),
                   route: 'llm',
-                  toolsUsed: [`ollama:${status?.model ?? 'qwen3.5:4b'}`],
+                  toolsUsed: [`ollama:${modelName}`],
                 },
               ]);
-              setTimeout(() => {
-                setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
-                setVoiceFeedback('Ready to assist.');
-              }, 1800);
-              return { route: 'llm', intent: null, message: String(reply) };
+              return { route: 'llm', intent: null, message: reply };
             }
-          } catch {
-            // Fall through to clean local guidance
+            const errBody = await llmRes.text().catch(() => llmRes.statusText);
+            throw new Error(`LLM HTTP ${llmRes.status}: ${errBody.slice(0, 140)}`);
+          } catch (llmErr) {
+            const errMsg = llmErr instanceof Error ? llmErr.message : 'Local model timed out.';
+            setVoiceState('idle');
+            setVoiceFeedback(`Local ${modelName} error: ${errMsg}`);
+            setVoiceFeedbackKind('warn');
+            pushAudit({
+              action: 'llm.chat',
+              trigger: 'Voice / Command bar',
+              reason: `Local inference failed for "${text.slice(0, 40)}"`,
+              dataAccessed: [`ollama:${modelName}`],
+              status: 'failed',
+              approvalStatus: 'not_required',
+              error: errMsg,
+            });
+            setMessages((prev) => [
+              ...prev,
+              {
+                id: `a-${Date.now()}`,
+                role: 'assistant',
+                content: `${data.message} (Error: ${errMsg}) You can also add “${text}” (${priority}) to Tasks.`,
+                timestamp: nowTime(),
+                route: 'llm',
+                toolsUsed: ['local_router'],
+              },
+            ]);
+            return { route: 'error', intent: null, message: errMsg };
           }
-
-          // Safe local fallback message
-          const fallbackMsg = `Saved note ready — you can also add “${text}” (${priority}) to Tasks.`;
-          setVoiceState('idle');
-          setVoiceFeedback(data.message);
-          setVoiceFeedbackKind('llm');
-          setMessages((prev) => [
-            ...prev,
-            {
-              id: `a-${Date.now()}`,
-              role: 'assistant',
-              content: `${data.message} ${fallbackMsg}`,
-              timestamp: nowTime(),
-              route: 'llm',
-              toolsUsed: ['local_router'],
-            },
-          ]);
-          return data;
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Local backend unreachable.';
