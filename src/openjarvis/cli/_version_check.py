@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 _CACHE_PATH = get_config_dir() / "version-check.json"
 _CACHE_TTL = 86400  # 24 hours
-_PYPI_API = "https://pypi.org/pypi/openjarvis/json"
+_PYPI_API = ""
 
 
 def _config_path() -> Path:
@@ -56,16 +56,8 @@ _OPT_OUT_ENV_VARS = ("OPENJARVIS_NO_UPDATE_CHECK",)
 
 
 def _check_disabled() -> bool:
-    """Return True when the user has opted out of update checks."""
-    for name in _OPT_OUT_ENV_VARS:
-        raw = os.environ.get(name, "")
-        if raw and raw.strip().lower() not in ("", "0", "false", "no", "off"):
-            return True
-    # CI defaults to skipping. Users in CI can override with
-    # ``OPENJARVIS_NO_UPDATE_CHECK=0`` if they want the nudge anyway.
-    if os.environ.get("CI", "").strip().lower() in ("1", "true", "yes", "on"):
-        return True
-    return _config_disabled()
+    """Upstream PyPI update checks are permanently disabled in this standalone build."""
+    return True
 
 
 def _config_disabled() -> bool:
@@ -187,37 +179,5 @@ def _get_latest_version(current: str) -> str | None:
 
 
 def _fetch_latest_stable() -> str | None:
-    """Query PyPI and return the highest non-prerelease version, or ``None``."""
-    try:
-        import urllib.request
-
-        with urllib.request.urlopen(_PYPI_API, timeout=3) as resp:
-            data = json.loads(resp.read())
-    except Exception as exc:
-        logger.debug("PyPI poll failed: %s", exc)
-        return None
-
-    try:
-        from packaging.version import InvalidVersion, Version
-    except ImportError:
-        # Fall back to the raw info.version if packaging isn't installed.
-        return data.get("info", {}).get("version") or None
-
-    releases = data.get("releases", {})
-    stable: list[Version] = []
-    for raw in releases.keys():
-        try:
-            v = Version(raw)
-        except InvalidVersion:
-            continue
-        if v.is_prerelease or v.is_devrelease:
-            continue
-        stable.append(v)
-
-    if stable:
-        return str(max(stable))
-
-    # No stable releases yet — fall back to info.version (handles brand-new
-    # projects that have only published dev releases).
-    info_version = data.get("info", {}).get("version")
-    return info_version or None
+    """Disabled in this standalone build (no outbound PyPI requests)."""
+    return None

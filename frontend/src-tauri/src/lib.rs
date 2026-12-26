@@ -1310,61 +1310,15 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             return;
         }
 
-        {
-            let mut s = status.lock().await;
-            s.detail = "Downloading OpenJarvis (first launch)...".into();
-        }
-
-        let mut clone_cmd = tokio::process::Command::new(&git_bin);
-        clone_cmd
-            .args([
-                "clone",
-                "--depth",
-                "1",
-                "https://github.com/open-jarvis/OpenJarvis.git",
-                &clone_target,
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped());
-        prepare_subprocess_for_appimage(&mut clone_cmd);
-        let clone_result = spawn_owned_child(&mut clone_cmd);
-
-        match clone_result {
-            Ok(child) => match child.wait_with_output().await {
-                Ok(output) if output.status.success() => {
-                    project_root = Some(target_path);
-                }
-                Ok(output) => {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let mut s = status.lock().await;
-                    s.error = Some(format!(
-                        "Failed to download OpenJarvis: {}. \
-                         Clone manually: git clone https://github.com/open-jarvis/OpenJarvis.git {}",
-                        stderr.trim(),
-                        clone_target,
-                    ));
-                    return;
-                }
-                Err(e) => {
-                    let mut s = status.lock().await;
-                    s.error = Some(format!(
-                        "Failed to download OpenJarvis: {}. \
-                         Clone manually: git clone https://github.com/open-jarvis/OpenJarvis.git {}",
-                        e, clone_target,
-                    ));
-                    return;
-                }
-            },
-            Err(e) => {
-                let mut s = status.lock().await;
-                s.error = Some(format!(
-                    "Could not run git: {}. \
-                     Install git from https://git-scm.com then relaunch.",
-                    e,
-                ));
-                return;
-            }
-        }
+        // Disconnected from upstream: never auto-clone OpenJarvis from GitHub.
+        let _ = git_bin;
+        let mut s = status.lock().await;
+        s.error = Some(format!(
+            "Local checkout not found at {}. Upstream auto-clone is disabled; \
+             set OPENJARVIS_ROOT to your local repository path.",
+            clone_target,
+        ));
+        return;
     }
 
     // If something is already serving on our port, decide what to do based

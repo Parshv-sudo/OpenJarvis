@@ -6,21 +6,12 @@ const CHECK_INTERVAL_MS = 30 * 60 * 1000; // 30 minutes
 const DISABLED_KEY = 'oj-auto-update-disabled';
 
 export function isAutoUpdateDisabled(): boolean {
-  try {
-    return localStorage.getItem(DISABLED_KEY) === '1';
-  } catch {
-    return false;
-  }
+  // Upstream auto-updates are permanently disabled in this standalone build.
+  return true;
 }
 
-export function setAutoUpdateDisabled(disabled: boolean): void {
-  try {
-    if (disabled) {
-      localStorage.setItem(DISABLED_KEY, '1');
-    } else {
-      localStorage.removeItem(DISABLED_KEY);
-    }
-  } catch {}
+export function setAutoUpdateDisabled(_disabled: boolean): void {
+  // No-op: upstream updater is disconnected.
 }
 
 export function UpdateChecker() {

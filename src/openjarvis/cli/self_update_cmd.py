@@ -110,57 +110,8 @@ def _update_git_checkout(repo_root: Path) -> int:
     help="Skip the interactive confirmation prompt.",
 )
 def self_update(check: bool, yes: bool) -> None:
-    info = detect_install()
-    current = openjarvis.__version__
-
-    click.echo(f"Current OpenJarvis version: v{current}")
-    click.echo(f"Install method: {info.kind}")
-    if info.kind == "editable-git":
-        click.echo(f"Repository: {info.repo_root}")
-        click.echo(
-            "Upgrade plan: restore release-tag history, git pull --ff-only, "
-            "then rebuild OpenJarvis while preserving installed extras."
-        )
-    else:
-        click.echo(f"Upgrade command: {info.upgrade_command}")
-
-    if check:
-        return
-
-    if info.kind == "unknown":
-        click.echo(
-            "\nCould not determine install method with confidence. The "
-            "command above is a best guess; verify it matches how you "
-            "installed before running.",
-            err=True,
-        )
-
-    if not yes:
-        if not click.confirm("\nRun the upgrade command now?", default=True):
-            click.echo("Aborted.")
-            sys.exit(1)
-
-    if info.kind == "editable-git":
-        click.echo("\nUpdating the source checkout...\n")
-    else:
-        click.echo(f"\n→ {info.upgrade_command}\n")
-
-    try:
-        if info.kind == "editable-git":
-            if info.repo_root is None:
-                raise click.ClickException("Could not locate the editable checkout.")
-            returncode = _update_git_checkout(info.repo_root)
-        else:
-            returncode = subprocess.run(shlex.split(info.upgrade_command)).returncode
-    except OSError as exc:
-        raise click.ClickException(f"Could not run the upgrade: {exc}") from exc
-
-    if returncode != 0:
-        click.echo(
-            f"\nUpgrade command exited with code {returncode}. "
-            "Inspect the output above for the failure mode.",
-            err=True,
-        )
-        sys.exit(returncode)
-
-    click.echo("\nUpgrade complete. Re-run `jarvis --version` to confirm.")
+    """Disabled in this standalone build so upstream updates cannot overwrite local code."""
+    del check, yes
+    raise click.ClickException(
+        "self-update is disabled: this checkout is disconnected from upstream OpenJarvis."
+    )
