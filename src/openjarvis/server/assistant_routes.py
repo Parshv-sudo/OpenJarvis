@@ -21,6 +21,7 @@ from openjarvis.notify import NotificationRouter
 from openjarvis.planner import build_daily_briefing
 from openjarvis.security.local_vault import LocalVault, WindowsHelloProvider
 from openjarvis.tasks import TaskStore
+from openjarvis.voice import match_voice_command
 
 assistant_router = APIRouter(prefix="/v1/assistant", tags=["assistant"])
 
@@ -47,6 +48,66 @@ class PostponeTaskBody(BaseModel):
 class NotificationActionBody(BaseModel):
     action: str = Field(..., min_length=1, max_length=40)
     device: str = "web"
+
+
+class VoiceRouteBody(BaseModel):
+    text: str = Field(..., min_length=1, max_length=500)
+
+
+@assistant_router.post("/voice/route")
+async def voice_route(body: VoiceRouteBody) -> dict[str, Any]:
+    """Deterministic local voice command routing (zero LLM wait)."""
+    intent = match_voice_command(body.text)
+    if intent is None:
+        return {
+            "route": "llm",
+            "intent": None,
+            "args": {},
+            "requires_non_voice_confirm": False,
+            "message": "No deterministic match — route to local Ollama qwen3.5:4b.",
+        }
+    if intent.requires_non_voice_confirm:
+        return {
+            "route": "needs_confirm",
+            "intent": intent.intent,
+            "args": intent.args,
+            "requires_non_voice_confirm": True,
+            "message": (
+                f"Risky action '{intent.intent}' blocked from voice-only execution. "
+                "Confirm on laptop prompt or phone notification."
+            ),
+        }
+    msg = f"Matched instantly ({intent.intent}) · No LLM needed"
+    if intent.intent in {"deadlines", "daily_briefing", "list_tasks", "due_reminders"}:
+        tstore = TaskStore(_db("tasks.db"))
+        try:
+            if intent.intent == "deadlines":
+                items = tstore.upcoming_deadlines(within_hours=72.0)
+                msg = f"{len(items)} deadline(s) in the next 72h · No LLM needed"
+            elif intent.intent == "list_tasks":
+                items = tstore.list_tasks()
+                msg = f"{len(items)} active task(s) · No LLM needed"
+            elif intent.intent == "due_reminders":
+                items = tstore.get_due_reminders()
+                msg = f"{len(items)} due reminder(s) · No LLM needed"
+            else:
+                msg = "Daily briefing refreshed · No LLM needed"
+        finally:
+            tstore.close()
+    elif intent.intent == "check_attendance":
+        sem = intent.args.get("semester")
+        msg = (
+            f"Attendance playbook ready ({sem}) · Run via Playbooks tab"
+            if sem
+            else "Attendance playbook ready (latest semester) · Run via Playbooks tab"
+        )
+    return {
+        "route": "deterministic",
+        "intent": intent.intent,
+        "args": intent.args,
+        "requires_non_voice_confirm": False,
+        "message": msg,
+    }
 
 
 @assistant_router.get("/briefing")

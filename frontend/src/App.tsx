@@ -193,8 +193,9 @@ export default function App() {
     <>
       <UpdateChecker />
       <Routes>
+        {/* Full-bleed Stitch Obsidian HUD Whiteboard (desktop + mobile PWA) */}
+        <Route index element={<WhiteboardPage />} />
         <Route element={<Layout />}>
-          <Route index element={<WhiteboardPage />} />
           <Route path="chat" element={<ChatPage />} />
           <Route path="dashboard" element={<DashboardPage />} />
           <Route path="settings" element={<SettingsPage />} />

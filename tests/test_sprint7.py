@@ -11,6 +11,7 @@ from openjarvis.browser_hub import format_compact_elements
 from openjarvis.notify import NotificationRouter
 from openjarvis.server.assistant_routes import assistant_router
 from openjarvis.server.auth_middleware import AuthMiddleware
+from openjarvis.server.middleware import SECURITY_HEADERS, create_security_middleware
 from openjarvis.tasks import TaskStore
 
 
@@ -91,3 +92,55 @@ def test_compact_elements_select_label_format() -> None:
         [{"id": 1, "tag": "select", "type": "", "text": "semester", "options": ["Sem 3", "Sem 4*"]}],
     )
     assert '[1] select "semester" options: [Sem 3, Sem 4*]' in txt
+
+
+def test_voice_route_deterministic_risky_and_llm(tmp_path: pathlib.Path, monkeypatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+
+    att = client.post("/v1/assistant/voice/route", json={"text": "check attendance for sem 4"})
+    assert att.status_code == 200
+    att_body = att.json()
+    assert att_body["route"] == "deterministic"
+    assert att_body["intent"] == "check_attendance"
+    assert att_body["args"] == {"semester": "sem 4"}
+    assert att_body["requires_non_voice_confirm"] is False
+
+    due = client.post("/v1/assistant/voice/route", json={"text": "what's due"})
+    assert due.status_code == 200
+    due_body = due.json()
+    assert due_body["route"] == "deterministic"
+    assert due_body["intent"] == "deadlines"
+    assert "0 deadline(s)" in due_body["message"]
+
+    risky = client.post("/v1/assistant/voice/route", json={"text": "send an email to professor"})
+    assert risky.status_code == 200
+    risky_body = risky.json()
+    assert risky_body["route"] == "needs_confirm"
+    assert risky_body["intent"] == "send_email"
+    assert risky_body["requires_non_voice_confirm"] is True
+
+    llm = client.post("/v1/assistant/voice/route", json={"text": "explain TCP congestion control"})
+    assert llm.status_code == 200
+    llm_body = llm.json()
+    assert llm_body["route"] == "llm"
+    assert llm_body["intent"] is None
+    assert llm_body["requires_non_voice_confirm"] is False
+
+
+def test_security_headers_csp_allows_bundled_data_fonts_and_images(tmp_path: pathlib.Path, monkeypatch) -> None:
+    csp = SECURITY_HEADERS["Content-Security-Policy"]
+    assert "font-src 'self' data:" in csp
+    assert "img-src 'self' data: blob:" in csp
+
+    monkeypatch.setattr("openjarvis.server.assistant_routes.get_config_dir", lambda: tmp_path)
+    app = FastAPI()
+    sec_mw = create_security_middleware()
+    assert sec_mw is not None
+    app.add_middleware(sec_mw)
+    app.include_router(assistant_router)
+    client = TestClient(app)
+    resp = client.get("/v1/assistant/status")
+    assert resp.status_code == 200
+    resp_csp = resp.headers["Content-Security-Policy"]
+    assert "font-src 'self' data:" in resp_csp
+    assert "img-src 'self' data: blob:" in resp_csp
