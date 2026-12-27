@@ -238,6 +238,12 @@ export function AuraShell({
     dismissToast,
   } = useAura();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const voiceMonitoring = [
+    'listening',
+    'passive_listening',
+    'active_conversation',
+    'waiting_for_response',
+  ].includes(voiceState);
 
   const dateLabel = useMemo(() => {
     try {
@@ -499,11 +505,11 @@ export function AuraShell({
               className="p-2 rounded-xl cursor-pointer transition-colors"
               style={{
                 background:
-                  voiceState === 'listening'
+                  voiceMonitoring
                     ? 'rgba(56, 189, 248, 0.2)'
                     : 'rgba(13, 19, 34, 0.78)',
                 border: `1px solid ${
-                  voiceState === 'listening'
+                  voiceMonitoring
                     ? 'rgba(56, 189, 248, 0.5)'
                     : 'rgba(148, 163, 184, 0.14)'
                 }`,

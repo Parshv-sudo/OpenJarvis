@@ -11,6 +11,8 @@ export function AssistantView() {
     voiceFeedbackKind,
     continuousMode,
     setContinuousMode,
+    wakePhrases,
+    setWakePhrases,
     toggleVoice,
     toggleMute,
     interruptSpeaking,
@@ -51,7 +53,7 @@ export function AssistantView() {
           <label className="flex items-center justify-between gap-2 cursor-pointer">
             <span className="inline-flex items-center gap-2 text-slate-200">
               <Waves size={14} className="text-violet-300" />
-              Continuous voice mode
+              Always-available wake detection
             </span>
             <input
               type="checkbox"
@@ -61,7 +63,22 @@ export function AssistantView() {
             />
           </label>
           <p className="text-[11px] text-slate-400 leading-relaxed">
-            Deterministic commands route in &lt;1 ms without calling the LLM. Risky actions (send email, delete event, shell) always require non-voice approval.
+            Local VAD and CPU transcription check for direct address; ordinary speech is discarded without reaching Ollama. Mute the microphone or turn this off to stop listening.
+          </p>
+          <label className="block space-y-1.5">
+            <span className="text-[11px] font-medium text-slate-300">Wake phrases</span>
+            <input
+              aria-label="Configurable wake phrases"
+              value={wakePhrases.join(', ')}
+              onChange={(e) => setWakePhrases(e.target.value.split(','))}
+              className="w-full rounded-lg bg-slate-950/60 border border-slate-400/15 px-2.5 py-2 text-[11px] text-slate-100 outline-none focus:border-sky-400/40"
+            />
+            <span className="block text-[10px] text-slate-500">
+              Comma-separated · “Good Morning BayMax” starts the morning briefing.
+            </span>
+          </label>
+          <p className="text-[10px] text-slate-500">
+            Deterministic commands stay local; risky actions still require non-voice approval.
           </p>
         </div>
 

@@ -11,7 +11,17 @@ export type AuraView =
   | 'integrations'
   | 'settings';
 
-export type VoiceState = 'idle' | 'listening' | 'processing' | 'speaking' | 'muted';
+export type VoiceState =
+  | 'idle'
+  | 'listening'
+  | 'passive_listening'
+  | 'wake_detected'
+  | 'active_conversation'
+  | 'waiting_for_response'
+  | 'processing'
+  | 'speaking'
+  | 'cooldown'
+  | 'muted';
 
 export type PriorityLevel = 'urgent' | 'high' | 'normal' | 'low';
 
