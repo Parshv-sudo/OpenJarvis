@@ -247,6 +247,7 @@ class QueryOrchestrator:
             capability_policy=s.capability_policy,
             rate_limiter=getattr(s, "rate_limiter", None),
             agent_id=agent_name,
+            max_tool_calls_per_turn=s.config.agent.max_tool_calls_per_turn,
         )
 
         telemetry_events: List[Dict[str, Any]] = []

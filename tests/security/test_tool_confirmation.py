@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from openjarvis.core.types import ToolCall, ToolResult
+from openjarvis.security.approval_gate import ApprovalGate, ApprovalTier
 from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 # ---------------------------------------------------------------------------
@@ -23,6 +24,7 @@ class _SafeTool(BaseTool):
             name="safe",
             description="A safe tool.",
             requires_confirmation=False,
+            required_capabilities=["test:safe"],
         )
 
     def execute(self, **params: Any) -> ToolResult:
@@ -39,7 +41,12 @@ class _DangerousTool(BaseTool):
         return ToolSpec(
             name="dangerous",
             description="A dangerous tool.",
+            parameters={
+                "type": "object",
+                "properties": {"action": {"type": "string"}},
+            },
             requires_confirmation=True,
+            required_capabilities=["test:dangerous"],
         )
 
     def execute(self, **params: Any) -> ToolResult:
@@ -98,7 +105,10 @@ class TestToolConfirmation:
 
     def test_no_confirmation_needed(self) -> None:
         """Tool without requires_confirmation works normally."""
-        executor = ToolExecutor([_SafeTool()])
+        executor = ToolExecutor(
+            [_SafeTool()],
+            approval_gate=ApprovalGate(tool_tiers={"safe": ApprovalTier.SAFE}),
+        )
         call = ToolCall(id="1", name="safe", arguments="{}")
         result = executor.execute(call)
         assert result.success is True
@@ -111,6 +121,7 @@ class TestToolConfirmation:
             [_SafeTool()],
             interactive=True,
             confirm_callback=lambda msg: calls.append(msg) or True,
+            approval_gate=ApprovalGate(tool_tiers={"safe": ApprovalTier.SAFE}),
         )
         call = ToolCall(id="1", name="safe", arguments="{}")
         result = executor.execute(call)

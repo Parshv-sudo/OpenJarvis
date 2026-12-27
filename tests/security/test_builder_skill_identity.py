@@ -36,6 +36,7 @@ class _PipelineSkillManager:
         type(self).inner_executor = executor
         manifest = SkillManifest(
             name="restricted_pipeline",
+            required_capabilities=["code:execute"],
             steps=[
                 SkillStep(
                     tool_name="repl",

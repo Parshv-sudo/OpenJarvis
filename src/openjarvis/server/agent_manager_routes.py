@@ -1314,12 +1314,19 @@ async def _stream_managed_agent(
     # The canonical resolver exposes the same live instances as OpenAI specs
     # for engines that run the generic streaming loop.
     stream_kwargs: Dict[str, Any] = {}
-    if resolved_toolkit.openai_specs:
-        stream_kwargs["tools"] = resolved_toolkit.openai_specs
-
     from openjarvis.tools._stubs import ToolExecutor
 
     resolved_by_name = resolved_toolkit.by_name
+    max_tool_calls_per_turn = int(
+        config.get(
+            "max_tool_calls_per_turn",
+            getattr(
+                getattr(app_config, "agent", None),
+                "max_tool_calls_per_turn",
+                8,
+            ),
+        )
+    )
     # Previously constructed with no capability_policy/rate_limiter/agent_id
     # at all — this is the live SSE chat path for managed agents (what
     # Tailscale/remote exposure actually hits), so tool calls made here ran
@@ -1332,7 +1339,11 @@ async def _stream_managed_agent(
         capability_policy=getattr(app_state, "capability_policy", None),
         rate_limiter=getattr(app_state, "rate_limiter", None),
         agent_id=agent_id,
+        max_tool_calls_per_turn=max_tool_calls_per_turn,
     )
+    advertised_tools = stream_tool_executor.get_openai_tools()
+    if advertised_tools:
+        stream_kwargs["tools"] = advertised_tools
     # The executor is request-local, but the conversation is not: seed taint
     # from replayed history so data returned by a tool in an earlier request
     # remains protected in this turn.
@@ -1423,6 +1434,7 @@ async def _stream_managed_agent(
             current_finish_reason = None
 
             try:
+                stream_tool_executor.begin_model_turn()
                 async for chunk in engine.stream_full(
                     messages_for_llm,
                     model=model,

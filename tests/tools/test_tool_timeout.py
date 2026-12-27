@@ -28,6 +28,7 @@ class SlowTool(BaseTool):
             name="slow_tool",
             description="A tool that takes a long time.",
             timeout_seconds=1.0,  # 1-second timeout
+            required_capabilities=["tool:invoke"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -45,7 +46,12 @@ class FastTool(BaseTool):
         return ToolSpec(
             name="fast_tool",
             description="A fast tool.",
+            parameters={
+                "type": "object",
+                "properties": {"input": {"type": "string"}},
+            },
             timeout_seconds=10.0,
+            required_capabilities=["tool:invoke"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -58,14 +64,22 @@ class FastTool(BaseTool):
 
 class TestToolTimeout:
     def test_fast_tool_succeeds(self):
-        executor = ToolExecutor([FastTool()])
+        executor = ToolExecutor(
+            [FastTool()],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         call = ToolCall(id="1", name="fast_tool", arguments='{"input": "hello"}')
         result = executor.execute(call)
         assert result.success
         assert "hello" in result.content
 
     def test_slow_tool_times_out(self):
-        executor = ToolExecutor([SlowTool(delay=5.0)])
+        executor = ToolExecutor(
+            [SlowTool(delay=5.0)],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         call = ToolCall(id="1", name="slow_tool", arguments="{}")
         result = executor.execute(call)
         assert not result.success
@@ -74,7 +88,11 @@ class TestToolTimeout:
     def test_slow_tool_times_out_promptly(self):
         """execute() must return around the configured timeout, not wait
         for the slow tool to actually finish (issue #749)."""
-        executor = ToolExecutor([SlowTool(delay=8.0)])
+        executor = ToolExecutor(
+            [SlowTool(delay=8.0)],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         call = ToolCall(id="1", name="slow_tool", arguments="{}")
 
         t0 = time.time()
@@ -90,7 +108,12 @@ class TestToolTimeout:
 
     def test_timeout_event_emitted(self):
         bus = EventBus(record_history=True)
-        executor = ToolExecutor([SlowTool(delay=5.0)], bus=bus)
+        executor = ToolExecutor(
+            [SlowTool(delay=5.0)],
+            bus=bus,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         call = ToolCall(id="1", name="slow_tool", arguments="{}")
         executor.execute(call)
 
@@ -112,12 +135,18 @@ class TestToolTimeout:
                     name="no_timeout",
                     description="test",
                     timeout_seconds=0,
+                    required_capabilities=["tool:invoke"],
                 )
 
             def execute(self, **params):
                 return ToolResult(tool_name="no_timeout", content="ok")
 
-        executor = ToolExecutor([NoTimeoutTool()], default_timeout=60.0)
+        executor = ToolExecutor(
+            [NoTimeoutTool()],
+            default_timeout=60.0,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         call = ToolCall(id="1", name="no_timeout", arguments="{}")
         result = executor.execute(call)
         assert result.success
@@ -143,6 +172,7 @@ class TestToolTimeout:
                     name="slow_tool",
                     description="test",
                     timeout_seconds=0.01,
+                    required_capabilities=["tool:invoke"],
                 )
 
         def live_tool_workers() -> set[threading.Thread]:
@@ -154,7 +184,11 @@ class TestToolTimeout:
 
         # Workers left by earlier tests may still be alive, so count only new ones.
         workers_before = live_tool_workers()
-        executor = ToolExecutor([BrieflyStuckTool(delay=0.3)])
+        executor = ToolExecutor(
+            [BrieflyStuckTool(delay=0.3)],
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         results = [
             executor.execute(ToolCall(id=str(i), name="slow_tool", arguments="{}"))
             for i in range(24)
@@ -182,12 +216,21 @@ class BlockingTool(BaseTool):
     tool_id = "blocking"
     @property
     def spec(self):
-        return ToolSpec(name="blocking", description="test", timeout_seconds=0.01)
+        return ToolSpec(
+            name="blocking",
+            description="test",
+            timeout_seconds=0.01,
+            required_capabilities=["tool:invoke"],
+        )
     def execute(self, **params):
         block.wait()
         return ToolResult(tool_name="blocking", content="done")
 
-result = ToolExecutor([BlockingTool()]).execute(
+result = ToolExecutor(
+    [BlockingTool()],
+    interactive=True,
+    confirm_callback=lambda prompt: True,
+).execute(
     ToolCall(id="1", name="blocking", arguments="{}")
 )
 assert not result.success

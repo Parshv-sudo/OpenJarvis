@@ -15,17 +15,32 @@ import queue
 import threading
 import time
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional
 
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import ToolCall, ToolResult
+from openjarvis.tools.schema_validation import validate_tool_arguments
 
 logger = logging.getLogger(__name__)
 
 _MAX_TOOL_WORKERS = 8
 _MAX_PENDING_TOOL_CALLS = 8
 _STOP_WORKER = object()
+_ADMIN_TOOL_CAPABILITIES = {
+    "apply_patch": "file:write",
+    "audio_transcribe": "file:read",
+    "docker_shell_exec": "code:execute",
+    "file_read": "file:read",
+    "file_write": "file:write",
+    "pdf_extract": "file:read",
+    "repl": "code:execute",
+    "shell_exec": "code:execute",
+}
+_PRIVILEGED_PATH_ARGUMENTS = {
+    "browser_screenshot": "path",
+    "image_generate": "output_path",
+}
 
 
 class _BoundedToolRunner:
@@ -161,6 +176,7 @@ class BaseTool(ABC):
         from openjarvis.tools.description_loader import (
             get_tool_description_override,
         )
+        from openjarvis.tools.schema_validation import strict_tool_schema
 
         s = self.spec
         desc = get_tool_description_override(s.name) or s.description
@@ -169,7 +185,30 @@ class BaseTool(ABC):
             "function": {
                 "name": s.name,
                 "description": desc,
-                "parameters": s.parameters,
+                "parameters": strict_tool_schema(s.parameters),
+            },
+        }
+
+
+class _ToolSchemaView:
+    """Expose an executor-approved schema without exposing direct execution."""
+
+    def __init__(self, tool: BaseTool, parameters: Dict[str, Any]) -> None:
+        self._tool = tool
+        self._parameters = parameters
+
+    @property
+    def spec(self) -> ToolSpec:
+        return replace(self._tool.spec, parameters=self._parameters)
+
+    def to_openai_function(self) -> Dict[str, Any]:
+        schema = self.spec
+        return {
+            "type": "function",
+            "function": {
+                "name": schema.name,
+                "description": schema.description,
+                "parameters": self._parameters,
             },
         }
 
@@ -204,8 +243,14 @@ class ToolExecutor:
         rate_limiter: Optional[Any] = None,
         approval_gate: Optional[Any] = None,
         task_id: str = "",
+        max_tool_calls_per_turn: int = 8,
     ) -> None:
-        self._tools: Dict[str, BaseTool] = {t.spec.name: t for t in tools}
+        if (
+            isinstance(max_tool_calls_per_turn, bool)
+            or not isinstance(max_tool_calls_per_turn, int)
+            or max_tool_calls_per_turn < 1
+        ):
+            raise ValueError("max_tool_calls_per_turn must be at least 1.")
         self._bus = bus
         self._interactive = interactive
         self._confirm_callback = confirm_callback
@@ -216,6 +261,52 @@ class ToolExecutor:
         self._rate_limiter = rate_limiter
         self._approval_gate = approval_gate
         self._task_id = task_id
+        self._max_tool_calls_per_turn = max_tool_calls_per_turn
+        self._tool_calls_in_turn = 0
+        self._model_turn_lock = threading.Lock()
+        self._model_turn_active = False
+        from jsonschema import Draft202012Validator
+
+        from openjarvis.tools.schema_validation import strict_tool_schema
+
+        self._all_tools: Dict[str, BaseTool] = {}
+        self._tools: Dict[str, BaseTool] = {}
+        self._schemas: Dict[str, Dict[str, Any]] = {}
+        self._validators: Dict[str, Any] = {}
+        self._denied_tools: Dict[str, str] = {}
+        self._hidden_tools: Dict[str, str] = {}
+        for tool in tools:
+            name = tool.spec.name
+            if name in self._all_tools:
+                raise ValueError(f"Duplicate tool name: {name}")
+            self._all_tools[name] = tool
+            schema = strict_tool_schema(tool.spec.parameters)
+            path_argument = _PRIVILEGED_PATH_ARGUMENTS.get(name)
+            if path_argument and not self._has_explicit_admin_access(
+                name,
+                "file:write",
+                tool=tool,
+            ):
+                schema.get("properties", {}).pop(path_argument, None)
+            self._schemas[name] = schema
+            self._validators[name] = Draft202012Validator(schema)
+            reason = self._unavailable_reason(tool)
+            if reason:
+                self._denied_tools[name] = reason
+            else:
+                if (
+                    name in _ADMIN_TOOL_CAPABILITIES
+                    and not self._has_explicit_admin_access(
+                        name,
+                        _ADMIN_TOOL_CAPABILITIES[name],
+                        tool=tool,
+                    )
+                ):
+                    self._hidden_tools[name] = (
+                        "administrative tools require a matching explicit capability "
+                        "grant and an interactive confirmation callback."
+                    )
+                self._tools[name] = tool
         # Running taint accumulated across this executor's tool calls. Data
         # detected as PII/secret in one tool's output taints every later call,
         # so a sink-policy violation (e.g. secret -> http_request) is caught
@@ -237,6 +328,91 @@ class ToolExecutor:
         except Exception:
             self._injection_scanner = None
 
+    def _unavailable_reason(self, tool: BaseTool) -> str:
+        """Require a reviewed built-in inventory or declared tool capability."""
+        from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
+
+        module = type(tool).__module__
+        if (
+            module == "openjarvis.agents.tool_resolver"
+            and type(tool).__name__ == "_SpecOverrideTool"
+        ):
+            tool = tool._wrapped
+            module = type(tool).__module__
+        name = tool.spec.name
+        if module == "openjarvis.tools.mcp_adapter":
+            has_grant = getattr(
+                self._capability_policy,
+                "has_explicit_grant",
+                None,
+            )
+            if not callable(has_grant) or not has_grant(
+                self._agent_id,
+                "tool:invoke",
+                name,
+            ):
+                return "MCP tools require an explicit 'tool:invoke' capability grant"
+            return ""
+        is_builtin = (
+            module == "openjarvis.tools"
+            or module.startswith("openjarvis.tools.")
+            or module == "openjarvis.scheduler.tools"
+        )
+        if is_builtin:
+            if name in DEFAULT_TOOL_CAPABILITIES:
+                return ""
+            return (
+                "unclassified built-in tool; the 'system:admin' capability is required"
+            )
+        if name in DEFAULT_TOOL_CAPABILITIES and self._capability_policy is not None:
+            return ""
+        if tool.spec.required_capabilities:
+            return ""
+        return "tool has no reviewed built-in classification or declared capability"
+
+    def _has_explicit_admin_access(
+        self,
+        tool_name: str,
+        capability: str,
+        *,
+        tool: Optional[BaseTool] = None,
+    ) -> bool:
+        resolved_tool = tool or self._all_tools.get(tool_name)
+        if (
+            tool_name == "file_read"
+            and resolved_tool is not None
+            and getattr(resolved_tool, "_allowed_dirs", None)
+        ):
+            return True
+        if not (self._interactive and self._confirm_callback is not None):
+            return False
+        policy = self._capability_policy
+        has_grant = getattr(policy, "has_explicit_grant", None)
+        if not callable(has_grant):
+            return False
+        return bool(has_grant(self._agent_id, capability, tool_name))
+
+    def available_tool_instances(self) -> List[Any]:
+        """Return only classified tools eligible for agent schema exposure."""
+        return [
+            _ToolSchemaView(tool, self._schemas[name])
+            for name, tool in self._tools.items()
+            if name not in self._hidden_tools
+        ]
+
+    def begin_model_turn(self) -> None:
+        """Reset the tool-call budget before one model invocation."""
+        with self._model_turn_lock:
+            self._tool_calls_in_turn = 0
+            self._model_turn_active = True
+
+    def set_max_tool_calls_per_turn(self, limit: int) -> None:
+        """Set the configured per-model-turn tool-call limit."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("max_tool_calls_per_turn must be at least 1.")
+        with self._model_turn_lock:
+            self._max_tool_calls_per_turn = limit
+
     def begin_session(self, content: List[str] | None = None) -> None:
         """Reset taint for one conversation and seed it from its history."""
         try:
@@ -254,11 +430,33 @@ class ToolExecutor:
 
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
-        tool = self._tools.get(tool_call.name)
+        with self._model_turn_lock:
+            if self._model_turn_active:
+                if self._tool_calls_in_turn >= self._max_tool_calls_per_turn:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=(
+                            "Tool-call limit reached for this model turn "
+                            f"({self._max_tool_calls_per_turn})."
+                        ),
+                        success=False,
+                    )
+                self._tool_calls_in_turn += 1
+
+        tool = self._all_tools.get(tool_call.name)
         if tool is None:
             return ToolResult(
                 tool_name=tool_call.name,
                 content=f"Unknown tool: {tool_call.name}",
+                success=False,
+            )
+        if tool_call.name in self._denied_tools:
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=(
+                    f"Tool '{tool_call.name}' denied: "
+                    f"{self._denied_tools[tool_call.name]}."
+                ),
                 success=False,
             )
 
@@ -278,6 +476,17 @@ class ToolExecutor:
                     "Invalid arguments: expected a JSON object, "
                     f"got {type(params).__name__}."
                 ),
+                success=False,
+            )
+        validation_error = validate_tool_arguments(
+            self._validators[tool_call.name],
+            tool_call.name,
+            params,
+        )
+        if validation_error:
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=validation_error,
                 success=False,
             )
 
@@ -321,6 +530,17 @@ class ToolExecutor:
                         ),
                         success=False,
                     )
+                validation_error = validate_tool_arguments(
+                    self._validators[tool_call.name],
+                    tool_call.name,
+                    params,
+                )
+                if validation_error:
+                    return ToolResult(
+                        tool_name=tool_call.name,
+                        content=validation_error,
+                        success=False,
+                    )
             except Exception as exc:
                 return ToolResult(
                     tool_name=tool_call.name,
@@ -333,7 +553,9 @@ class ToolExecutor:
         # not turn a privileged built-in into an unguarded tool.
         required_capabilities = list(tool.spec.required_capabilities)
         if self._capability_policy is not None:
-            from openjarvis.security.capabilities import canonical_tool_capabilities
+            from openjarvis.security.capabilities import (
+                canonical_tool_capabilities,
+            )
 
             for cap in canonical_tool_capabilities(tool):
                 cap_value = cap.value if hasattr(cap, "value") else cap
@@ -365,6 +587,24 @@ class ToolExecutor:
                         ),
                         success=False,
                     )
+
+        admin_capability = _ADMIN_TOOL_CAPABILITIES.get(tool_call.name)
+        privileged_path = _PRIVILEGED_PATH_ARGUMENTS.get(tool_call.name)
+        if privileged_path and privileged_path in params:
+            admin_capability = "file:write"
+        if admin_capability and not self._has_explicit_admin_access(
+            tool_call.name,
+            admin_capability,
+            tool=tool,
+        ):
+            return ToolResult(
+                tool_name=tool_call.name,
+                content=(
+                    f"Tool '{tool_call.name}' requires an explicit "
+                    f"'{admin_capability}' grant and interactive approval."
+                ),
+                success=False,
+            )
 
         # Taint checking (sink policy). The effective taint is the union of any
         # per-call ``_taint`` and the running session taint accumulated from
@@ -413,7 +653,9 @@ class ToolExecutor:
         if self._approval_gate is not None:
             tier = self._approval_gate.tier_for(
                 tool_call.name,
-                explicit_requires_confirmation=tool.spec.requires_confirmation,
+                explicit_requires_confirmation=(
+                    tool.spec.requires_confirmation or admin_capability is not None
+                ),
             )
             req = ApprovalRequest(
                 task_id=self._task_id,
@@ -444,15 +686,21 @@ class ToolExecutor:
             # AND any tool classified as Tier-3 RISKY.
             tier = classify_tool_tier(
                 tool_call.name,
-                explicit_requires_confirmation=tool.spec.requires_confirmation,
+                explicit_requires_confirmation=(
+                    tool.spec.requires_confirmation or admin_capability is not None
+                ),
             )
-            if tool.spec.requires_confirmation or tier == ApprovalTier.RISKY:
+            if (
+                tool.spec.requires_confirmation
+                or admin_capability is not None
+                or tier == ApprovalTier.RISKY
+            ):
                 if not self._interactive or self._confirm_callback is None:
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=(
-                            f"Tool '{tool_call.name}' requires explicit user"
-                            " confirmation (Tier 3 RISKY), and no interactive"
+                            f"Tool '{tool_call.name}' requires confirmation"
+                            " from the user (Tier 3 RISKY), and no interactive"
                             " callback is available."
                         ),
                         success=False,
@@ -639,11 +887,17 @@ class ToolExecutor:
 
     def available_tools(self) -> List[ToolSpec]:
         """Return specs for all available tools."""
-        return [t.spec for t in self._tools.values()]
+        return [t.spec for t in self.available_tool_instances()]
 
     def get_openai_tools(self) -> List[Dict[str, Any]]:
         """Return tools in OpenAI function-calling format."""
-        return [t.to_openai_function() for t in self._tools.values()]
+        tools = []
+        for tool in self.available_tool_instances():
+            name = tool.spec.name
+            spec = tool.to_openai_function()
+            spec["function"]["parameters"] = self._schemas[name]
+            tools.append(spec)
+        return tools
 
 
 def build_tool_descriptions(

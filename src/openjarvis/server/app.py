@@ -146,6 +146,11 @@ def create_app(
             or getattr(agent, "_runtime_agent_id", "")
             or getattr(agent, "agent_id", "")
         ),
+        max_tool_calls_per_turn=getattr(
+            getattr(config, "agent", None),
+            "max_tool_calls_per_turn",
+            None,
+        ),
         overwrite=False,
         synchronize_runtime_cache=True,
     )

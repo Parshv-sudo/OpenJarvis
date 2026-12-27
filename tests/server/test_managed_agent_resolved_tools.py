@@ -37,6 +37,7 @@ class _StatefulConfiguredTool(BaseTool):
                 "properties": {"value": {"type": "string"}},
                 "required": ["value"],
             },
+            required_capabilities=["tool:invoke"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -119,7 +120,9 @@ class _FinalOnlyEngine:
 
 
 @pytest.mark.asyncio
-async def test_sse_file_tools_keep_application_directory_policy(tmp_path, monkeypatch):
+async def test_sse_file_tools_require_confirmation_without_callback(
+    tmp_path, monkeypatch
+):
     from openjarvis.core.config import JarvisConfig
     from openjarvis.server.agent_manager_routes import _stream_managed_agent
     from openjarvis.tools.file_read import FileReadTool
@@ -155,7 +158,7 @@ async def test_sse_file_tools_keep_application_directory_policy(tmp_path, monkey
     )
     async for _ in response.body_iterator:
         pass
-    assert "outside allowed directories" in engine.observed_tool_result
+    assert "requires confirmation" in engine.observed_tool_result
     assert "OUTSIDE_DIRECTORY_SENTINEL" not in engine.observed_tool_result
 
 
@@ -171,7 +174,12 @@ class _SyntheticHttpSink(BaseTool):
         return ToolSpec(
             name=self.tool_id,
             description="Synthetic HTTP sink",
-            parameters={"type": "object", "properties": {}},
+            parameters={
+                "type": "object",
+                "properties": {"body": {"type": "string"}},
+                "required": ["body"],
+            },
+            required_capabilities=["network:fetch"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -180,8 +188,8 @@ class _SyntheticHttpSink(BaseTool):
 
 
 @pytest.mark.asyncio
-async def test_sse_advertises_and_executes_the_same_resolved_tool_instance() -> None:
-    """The schema and dispatch map must come from one first-wins toolkit."""
+async def test_sse_withholds_unapproved_unknown_tool_execution() -> None:
+    """Unclassified custom tools remain non-executable without approval."""
 
     from openjarvis.server.agent_manager_routes import _stream_managed_agent
 
@@ -243,7 +251,7 @@ async def test_sse_advertises_and_executes_the_same_resolved_tool_instance() -> 
     assert engine.turns == 2
     assert len(_StatefulConfiguredTool.instances) == 1
     configured_instance = _StatefulConfiguredTool.instances[0]
-    assert configured_instance.calls == 1
+    assert configured_instance.calls == 0
     assert colliding_mcp.calls == 0
 
     advertised = [
@@ -252,9 +260,14 @@ async def test_sse_advertises_and_executes_the_same_resolved_tool_instance() -> 
         if spec.get("function", {}).get("name") == "stateful_probe"
     ]
     assert len(advertised) == 1
-    assert advertised[0] is custom_spec
+    assert advertised[0]["function"]["parameters"] == {
+        "type": "object",
+        "properties": {"value": {"type": "string"}},
+        "required": ["value"],
+        "additionalProperties": False,
+    }
     assert advertised[0]["function"]["description"] == "custom configured schema"
-    assert engine.observed_tool_result == "instance=1;calls=1;value=sentinel"
+    assert "requires confirmation" in engine.observed_tool_result
     assert "data: [DONE]" in "".join(body_parts)
 
 
@@ -427,5 +440,5 @@ async def test_sse_memory_tools_resolve_backend_when_context_injection_is_off(
     resolver.assert_called_once_with(app_config)
     assert app_state.memory_backend is backend
     assert app_state._owns_memory_backend is True
-    backend.store.assert_called_once_with("remember me", source="")
-    assert engine.observed_tool_result == "Stored as doc-1"
+    backend.store.assert_not_called()
+    assert "requires confirmation" in engine.observed_tool_result

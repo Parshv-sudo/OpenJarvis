@@ -54,7 +54,7 @@ class _SpecOverrideTool:
         return self._wrapped.execute(**params)
 
     def to_openai_function(self) -> dict[str, Any]:
-        return self._advertised_spec
+        return _openai_spec_from_advertised(self._advertised_spec)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._wrapped, name)
@@ -75,6 +75,16 @@ def _spec_name(spec: Mapping[str, Any]) -> str:
     return str(name) if name else ""
 
 
+def _openai_spec_from_advertised(spec: Mapping[str, Any]) -> dict[str, Any]:
+    from openjarvis.tools.schema_validation import strict_tool_schema
+
+    result = dict(spec)
+    function = dict(result.get("function", {}))
+    function["parameters"] = strict_tool_schema(function.get("parameters", {}))
+    result["function"] = function
+    return result
+
+
 def _openai_spec(tool: Any) -> dict[str, Any]:
     to_openai_function = getattr(tool, "to_openai_function", None)
     if callable(to_openai_function):
@@ -89,7 +99,7 @@ def _openai_spec(tool: Any) -> dict[str, Any]:
             )
         else:
             if isinstance(advertised, Mapping) and _spec_name(advertised):
-                return dict(advertised)
+                return _openai_spec_from_advertised(advertised)
             logger.debug(
                 "Tool %r returned an invalid advertised schema; falling back "
                 "to its ToolSpec",
@@ -97,14 +107,14 @@ def _openai_spec(tool: Any) -> dict[str, Any]:
             )
 
     spec = tool.spec
-    return {
+    return _openai_spec_from_advertised({
         "type": "function",
         "function": {
             "name": spec.name,
             "description": spec.description,
             "parameters": spec.parameters,
         },
-    }
+    })
 
 
 def _close_resources(resources: tuple[Any, ...]) -> None:
@@ -153,7 +163,7 @@ class ResolvedAgentTools:
             name = _spec_name(spec)
             if name and name in seen:
                 continue
-            specs.append(spec)
+            specs.append(_openai_spec_from_advertised(spec))
             if name:
                 seen.add(name)
         return specs

@@ -199,6 +199,7 @@ def _run_research(
         search=HybridSearch(store, embedder),
         model=planner_model,
         on_event=on_event,
+        max_tool_calls_per_turn=config.agent.max_tool_calls_per_turn,
     )
 
     started = time.monotonic()
@@ -549,6 +550,7 @@ def _run_agent(
         capability_policy=capability_policy,
         rate_limiter=rate_limiter,
         agent_id=agent_name,
+        max_tool_calls_per_turn=config.agent.max_tool_calls_per_turn,
     )
     # Hold MCP transports alive for the agent's lifetime — without this
     # reference they'd be garbage-collected when this function returns

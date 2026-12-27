@@ -234,7 +234,7 @@ class DeepResearchAgent(ToolUsingAgent):
                 messages.insert(-1, Message(role=Role.ASSISTANT, content=ex["output"]))
 
         # Prepare OpenAI-format tool definitions for native function calling
-        tools_openai = [t.to_openai_function() for t in self._tools]
+        tools_openai = self._executor.get_openai_tools() if self._tools else []
 
         all_tool_results: list[ToolResult] = []
         turns = 0

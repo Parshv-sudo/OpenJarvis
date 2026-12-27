@@ -335,8 +335,8 @@ def test_search_with_sources_filter_is_passed_through(
     assert "Here are your recent meetings." in result.answer
 
 
-def test_search_sources_coerces_scalar_to_list(stub_search: MagicMock) -> None:
-    """If the model sends ``sources='slack'`` (string), wrap it as ``['slack']``."""
+def test_search_sources_rejects_scalar_before_dispatch(stub_search: MagicMock) -> None:
+    """The advertised array schema rejects scalar sources without dispatch."""
     engine = _MockEngine(
         responses=[
             {
@@ -356,10 +356,11 @@ def test_search_sources_coerces_scalar_to_list(stub_search: MagicMock) -> None:
         ]
     )
     agent = ResearchAgent(engine, stub_search, model="mock", max_iterations=2)
-    agent.run("anything in slack")
+    result = agent.run("anything in slack")
 
-    kwargs = stub_search.search.call_args.kwargs
-    assert kwargs.get("sources") == ["slack"]
+    stub_search.search.assert_not_called()
+    assert result.tool_calls == []
+    assert result.answer == "done"
 
 
 # ---------------------------------------------------------------------------

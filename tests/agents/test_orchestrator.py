@@ -32,6 +32,7 @@ class _CalculatorStub(BaseTool):
                 "properties": {"expression": {"type": "string"}},
                 "required": ["expression"],
             },
+            required_capabilities=["test:calculator"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -55,6 +56,7 @@ class _ThinkStub(BaseTool):
                 "type": "object",
                 "properties": {"thought": {"type": "string"}},
             },
+            required_capabilities=["test:think"],
         )
 
     def execute(self, **params) -> ToolResult:
@@ -599,6 +601,7 @@ class TestOrchestratorParallelTools:
                         "type": "object",
                         "properties": {"id": {"type": "string"}},
                     },
+                    required_capabilities=["test:slow"],
                 )
 
             def execute(self, **params) -> ToolResult:
@@ -644,6 +647,8 @@ class TestOrchestratorParallelTools:
             "test-model",
             tools=[_SlowTool()],
             parallel_tools=True,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
         )
         t0 = time.time()
         result = agent.run("Do things")
@@ -665,8 +670,8 @@ class TestOrchestratorParallelTools:
             engine,
             "test-model",
             tools=[_CalculatorStub(), _ThinkStub()],
-            parallel_tools=False,
         )
+        assert agent._parallel_tools is False
         result = agent.run("Do things")
         assert result.content == "Done."
         assert len(result.tool_results) == 2

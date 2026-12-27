@@ -462,6 +462,7 @@ def serve(
                     capability_policy=sec.capability_policy,
                     rate_limiter=sec.rate_limiter,
                     agent_id=agent_key,
+                    max_tool_calls_per_turn=config.agent.max_tool_calls_per_turn,
                 )
                 # Pin MCP transports to the agent's lifetime so HTTP
                 # connections don't close mid-request (#461).

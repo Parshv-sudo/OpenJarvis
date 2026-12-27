@@ -326,6 +326,7 @@ def chat(
                     capability_policy=security.capability_policy,
                     rate_limiter=security.rate_limiter,
                     agent_id=agent_key,
+                    max_tool_calls_per_turn=config.agent.max_tool_calls_per_turn,
                 )
                 if agent is not None and engine_kwargs:
                     # Agents like NativeReActAgent do not accept engine_options

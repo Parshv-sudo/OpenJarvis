@@ -624,6 +624,11 @@ class AgentExecutor:
             capability_policy=getattr(self._system, "capability_policy", None),
             rate_limiter=getattr(self._system, "rate_limiter", None),
             agent_id=agent["id"],
+            max_tool_calls_per_turn=getattr(
+                getattr(getattr(self._system, "config", None), "agent", None),
+                "max_tool_calls_per_turn",
+                None,
+            ),
         )
 
         logger.info(

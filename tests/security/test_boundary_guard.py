@@ -235,6 +235,7 @@ class TestToolExecutorBoundaryIntegration:
                         "type": "object",
                         "properties": {"q": {"type": "string"}},
                     },
+                    required_capabilities=["network:fetch"],
                 )
 
             def execute(self, **params):
@@ -249,6 +250,8 @@ class TestToolExecutorBoundaryIntegration:
         return ToolExecutor(
             tools=[FakeExternalTool()],
             boundary_guard=boundary_guard,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
         )
 
     def test_external_tool_args_scanned(self) -> None:
@@ -288,11 +291,26 @@ class TestToolExecutorBoundaryIntegration:
         }
         adapter = MCPToolAdapter(
             client,
-            ToolSpec(name="remote_mcp_tool", description="Remote MCP", parameters={}),
+            ToolSpec(
+                name="remote_mcp_tool",
+                description="Remote MCP",
+                parameters={
+                    "type": "object",
+                    "properties": {"q": {"type": "string"}},
+                },
+            ),
         )
+        from openjarvis.security.capabilities import CapabilityPolicy
+
+        policy = CapabilityPolicy(default_deny=True)
+        policy.grant("test-agent", "tool:invoke", "remote_mcp_tool")
         executor = ToolExecutor(
             tools=[adapter],
             boundary_guard=_make_guard(mode="block"),
+            capability_policy=policy,
+            agent_id="test-agent",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
         )
 
         blocked = executor.execute(
@@ -336,6 +354,8 @@ class TestToolExecutorBoundaryIntegration:
         executor = ToolExecutor(
             tools=[tool],
             boundary_guard=_make_guard(mode="block"),
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
         )
 
         secret = "sk-proj-abc123def456ghi789jkl012mno345pqr678stu"

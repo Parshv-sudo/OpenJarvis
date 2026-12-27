@@ -16,7 +16,15 @@ class EchoTool(BaseTool):
 
     @property
     def spec(self):
-        return ToolSpec(name="echo", description="Echo input")
+        return ToolSpec(
+            name="echo",
+            description="Echo input",
+            parameters={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            },
+            required_capabilities=["tool:invoke"],
+        )
 
     def execute(self, **params):
         return ToolResult(
@@ -33,7 +41,15 @@ class UpperTool(BaseTool):
 
     @property
     def spec(self):
-        return ToolSpec(name="upper", description="Uppercase input")
+        return ToolSpec(
+            name="upper",
+            description="Uppercase input",
+            parameters={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            },
+            required_capabilities=["tool:invoke"],
+        )
 
     def execute(self, **params):
         return ToolResult(
@@ -63,7 +79,11 @@ class TestSkillManifest:
 class TestSkillExecutor:
     def _make_executor(self):
         tools = [EchoTool(), UpperTool()]
-        tool_executor = ToolExecutor(tools)
+        tool_executor = ToolExecutor(
+            tools,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         return SkillExecutor(tool_executor)
 
     def test_single_step(self):
@@ -135,7 +155,11 @@ class TestSkillExecutor:
     def test_events_emitted(self):
         bus = EventBus(record_history=True)
         tools = [EchoTool()]
-        tool_executor = ToolExecutor(tools)
+        tool_executor = ToolExecutor(
+            tools,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         executor = SkillExecutor(tool_executor, bus=bus)
 
         manifest = SkillManifest(
@@ -165,13 +189,26 @@ class TestSkillExecutorCapabilities:
     def test_no_policy_runs_capability_skills(self):
         """Default construction (no allowed_capabilities) must not enforce —
         this is the pre-enforcement behavior every manager.py call site relies on."""
-        executor = SkillExecutor(ToolExecutor([EchoTool()]))
+        executor = SkillExecutor(
+            ToolExecutor(
+                [EchoTool()],
+                interactive=True,
+                confirm_callback=lambda _prompt: True,
+            )
+        )
         result = executor.run(self._manifest())
         assert result.success
         assert result.context.get("result") == "hello"
 
     def test_policy_blocks_missing_capability(self):
-        executor = SkillExecutor(ToolExecutor([EchoTool()]), allowed_capabilities=set())
+        executor = SkillExecutor(
+            ToolExecutor(
+                [EchoTool()],
+                interactive=True,
+                confirm_callback=lambda _prompt: True,
+            ),
+            allowed_capabilities=set(),
+        )
         result = executor.run(self._manifest())
         assert not result.success
         assert len(result.step_results) == 1
@@ -180,7 +217,11 @@ class TestSkillExecutorCapabilities:
 
     def test_policy_allows_granted_capability(self):
         executor = SkillExecutor(
-            ToolExecutor([EchoTool()]),
+            ToolExecutor(
+                [EchoTool()],
+                interactive=True,
+                confirm_callback=lambda _prompt: True,
+            ),
             allowed_capabilities={"network:fetch"},
         )
         result = executor.run(self._manifest())
@@ -190,7 +231,13 @@ class TestSkillExecutorCapabilities:
     def test_blocked_run_publishes_events(self):
         bus = EventBus(record_history=True)
         executor = SkillExecutor(
-            ToolExecutor([EchoTool()]), bus=bus, allowed_capabilities=set()
+            ToolExecutor(
+                [EchoTool()],
+                interactive=True,
+                confirm_callback=lambda _prompt: True,
+            ),
+            bus=bus,
+            allowed_capabilities=set(),
         )
         executor.run(self._manifest())
         event_types = {e.event_type for e in bus.history}
@@ -255,7 +302,11 @@ class TestSkillExecutorSubSkills:
     def test_sub_skill_delegation(self):
         """Executor delegates skill_name steps to a skill resolver."""
         tools = [EchoTool(), UpperTool()]
-        tool_executor = ToolExecutor(tools)
+        tool_executor = ToolExecutor(
+            tools,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         executor = SkillExecutor(tool_executor)
 
         child_manifest = SkillManifest(
@@ -299,7 +350,11 @@ class TestSkillExecutorSubSkills:
 
     def test_sub_skill_failure_stops_pipeline(self):
         tools = [EchoTool()]
-        tool_executor = ToolExecutor(tools)
+        tool_executor = ToolExecutor(
+            tools,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         executor = SkillExecutor(tool_executor)
 
         def resolve_skill(name, context):
@@ -326,7 +381,11 @@ class TestSkillTool:
         from openjarvis.skills.tool_adapter import SkillTool
 
         tools = [EchoTool()]
-        tool_executor = ToolExecutor(tools)
+        tool_executor = ToolExecutor(
+            tools,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         executor = SkillExecutor(tool_executor)
         manifest = SkillManifest(
             name="tool_skill",

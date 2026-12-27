@@ -418,6 +418,7 @@ class ToolUsingAgent(BaseAgent):
         tools: Optional[List["BaseTool"]] = None,  # noqa: F821
         bus: Optional[EventBus] = None,
         max_turns: Optional[int] = None,
+        max_tool_calls_per_turn: Optional[int] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         loop_guard_config: Optional[Any] = None,
@@ -455,7 +456,13 @@ class ToolUsingAgent(BaseAgent):
             interactive=interactive,
             confirm_callback=confirm_callback,
             rate_limiter=rate_limiter,
+            max_tool_calls_per_turn=(
+                max_tool_calls_per_turn
+                if max_tool_calls_per_turn is not None
+                else self._configured_tool_call_limit()
+            ),
         )
+        self._tools = self._executor.available_tool_instances()
         # Resolve max_turns: explicit arg > config > class default > 10
         if max_turns is not None:
             self._max_turns = max_turns
@@ -479,6 +486,20 @@ class ToolUsingAgent(BaseAgent):
                 self._loop_guard = LoopGuard(loop_guard_config, bus=bus)
         except ImportError:
             pass
+
+    @staticmethod
+    def _configured_tool_call_limit() -> int:
+        try:
+            return load_config().agent.max_tool_calls_per_turn
+        except Exception:
+            return 8
+
+    def set_max_tool_calls_per_turn(self, limit: int) -> None:
+        self._executor.set_max_tool_calls_per_turn(limit)
+
+    def _generate(self, messages: list[Message], **extra_kwargs: Any) -> dict:
+        self._executor.begin_model_turn()
+        return super()._generate(messages, **extra_kwargs)
 
     def _emit_turn_start(self, input: str) -> None:
         # A ToolUsingAgent instance may serve many unrelated requests. Start

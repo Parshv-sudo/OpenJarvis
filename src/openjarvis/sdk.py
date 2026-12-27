@@ -549,6 +549,7 @@ class Jarvis:
             capability_policy=self._capability_policy,
             rate_limiter=self._rate_limiter,
             agent_id=agent_name,
+            max_tool_calls_per_turn=self._config.agent.max_tool_calls_per_turn,
         )
         ctx = AgentContext()
 

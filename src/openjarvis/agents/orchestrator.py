@@ -95,7 +95,7 @@ class OrchestratorAgent(ToolUsingAgent):
         mode: str = "function_calling",
         system_prompt: Optional[str] = None,
         prompt_builder: Optional[Any] = None,
-        parallel_tools: bool = True,
+        parallel_tools: bool = False,
         interactive: bool = False,
         confirm_callback=None,
         capability_policy: Optional[Any] = None,
