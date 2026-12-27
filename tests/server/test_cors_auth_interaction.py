@@ -172,3 +172,81 @@ class TestCorsPreflightWithApiKey:
         resp = client.get("/v1/models", headers={"Origin": "https://evil.example"})
         assert resp.status_code == 401
         assert "access-control-allow-origin" not in resp.headers
+
+
+class TestRequestOriginProtection:
+    def test_keyless_cross_origin_upload_is_rejected(self, monkeypatch):
+        from openjarvis.server import upload_router
+
+        store = MagicMock()
+        monkeypatch.setattr(upload_router, "_get_store", lambda: store)
+        app = create_app(
+            _make_engine(),
+            "test-model",
+            config=_test_config(),
+            cors_origins=["http://localhost:5173"],
+        )
+
+        response = TestClient(app).post(
+            "/v1/connectors/upload/ingest/files",
+            files={"files": ("note.txt", b"untrusted content", "text/plain")},
+            headers={"Origin": "https://evil.example"},
+        )
+
+        assert response.status_code == 403
+        store.store.assert_not_called()
+
+    def test_configured_and_same_origin_mutations_are_allowed(self, monkeypatch):
+        from openjarvis.server import upload_router
+
+        store = MagicMock()
+        monkeypatch.setattr(upload_router, "_get_store", lambda: store)
+        app = create_app(
+            _make_engine(),
+            "test-model",
+            config=_test_config(),
+            cors_origins=["http://localhost:5173"],
+        )
+        client = TestClient(app)
+        payload = {"files": ("note.txt", b"trusted content", "text/plain")}
+
+        configured_origin = client.post(
+            "/v1/connectors/upload/ingest/files",
+            files=payload,
+            headers={"Origin": "http://localhost:5173"},
+        )
+        same_origin = client.post(
+            "/v1/connectors/upload/ingest/files",
+            files=payload,
+            headers={"Origin": "http://testserver"},
+        )
+        no_origin = client.post(
+            "/v1/connectors/upload/ingest/files",
+            files=payload,
+        )
+
+        assert configured_origin.status_code == 200
+        assert same_origin.status_code == 200
+        assert no_origin.status_code == 200
+        assert store.store.call_count == 3
+
+    def test_oversized_file_is_rejected(self, monkeypatch):
+        from openjarvis.server import upload_router
+
+        store = MagicMock()
+        monkeypatch.setattr(upload_router, "_get_store", lambda: store)
+        monkeypatch.setattr(upload_router, "MAX_UPLOAD_FILE_BYTES", 4)
+        app = create_app(
+            _make_engine(),
+            "test-model",
+            config=_test_config(),
+            cors_origins=["http://localhost:5173"],
+        )
+
+        response = TestClient(app).post(
+            "/v1/connectors/upload/ingest/files",
+            files={"files": ("large.txt", b"12345", "text/plain")},
+        )
+
+        assert response.status_code == 413
+        store.store.assert_not_called()
