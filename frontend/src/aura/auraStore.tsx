@@ -702,9 +702,20 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
         };
         rec.start();
       }
-    } catch {
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : 'Error';
+      const detail =
+        name === 'NotAllowedError' || name === 'PermissionDeniedError'
+          ? 'Microphone blocked in browser site settings for http://127.0.0.1:8000 — set Microphone to Allow and reload.'
+          : name === 'NotFoundError'
+            ? 'No microphone device found.'
+            : name === 'NotReadableError'
+              ? 'Microphone is busy or used by another app.'
+              : err instanceof Error
+                ? err.message
+                : 'Microphone error.';
       setVoiceState('idle');
-      setVoiceFeedback('Microphone permission denied — use the text bar below.');
+      setVoiceFeedback(`${detail} (${name})`);
       setVoiceFeedbackKind('warn');
     }
   }, [interruptSpeaking, pushAudit, stopMedia, submitCommand, voiceState]);
