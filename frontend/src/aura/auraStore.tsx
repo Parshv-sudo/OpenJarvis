@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { apiFetch, synthesizeSpeech, transcribeAudio } from '../lib/api';
+import { apiFetch, getBase, isTauri, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import {
   INITIAL_MESSAGES,
   SAMPLE_AUDIT_ENTRIES,
@@ -12,6 +12,11 @@ import {
   SAMPLE_PROJECTS,
   SAMPLE_TASKS,
 } from './sampleData';
+import {
+  DEFAULT_WAKE_PHRASES,
+  FOLLOW_UP_TIMEOUT_MS,
+  VoiceInteractionGate,
+} from './wakeIntent';
 import type {
   ApprovalRequest,
   AuraAuditEntry,
@@ -67,6 +72,8 @@ export interface AuraContextValue {
   lastTranscript: string;
   voiceFeedback: string;
   voiceFeedbackKind: 'idle' | 'ok' | 'warn' | 'llm';
+  wakePhrases: string[];
+  setWakePhrases: (phrases: string[]) => void;
   toggleVoice: () => Promise<void>;
   toggleMute: () => void;
   interruptSpeaking: () => void;
@@ -95,9 +102,25 @@ export interface AuraContextValue {
 const AuraContext = createContext<AuraContextValue | null>(null);
 
 const DEMO_STORAGE_KEY = 'aura-demo-mode';
+const CONTINUOUS_VOICE_STORAGE_KEY = 'aura-continuous-voice';
+const WAKE_PHRASES_STORAGE_KEY = 'aura-wake-phrases';
 
 function nowTime(): string {
   return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function hasLocalSpeechBackend(): boolean {
+  if (isTauri()) return true;
+  try {
+    const configuredBase = getBase();
+    const target = new URL(
+      configuredBase || window.location.origin,
+      window.location.href,
+    );
+    return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(target.hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function AuraProvider({ children }: { children: React.ReactNode }) {
@@ -130,10 +153,29 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
   // Voice state
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
   const [autoPause, setAutoPause] = useState(true);
-  const [continuousMode, setContinuousMode] = useState(true);
+  const [continuousMode, setContinuousModeState] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(CONTINUOUS_VOICE_STORAGE_KEY) !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [lastTranscript, setLastTranscript] = useState('');
   const [voiceFeedback, setVoiceFeedback] = useState('Ready to assist.');
   const [voiceFeedbackKind, setVoiceFeedbackKind] = useState<'idle' | 'ok' | 'warn' | 'llm'>('idle');
+  const [wakePhrases, setWakePhrasesState] = useState<string[]>(() => {
+    try {
+      const saved = localStorage.getItem(WAKE_PHRASES_STORAGE_KEY);
+      const parsed = saved ? JSON.parse(saved) : null;
+      return Array.isArray(parsed) && parsed.some((item) => typeof item === 'string' && item.trim())
+        ? parsed.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+        : DEFAULT_WAKE_PHRASES;
+    } catch {
+      return DEFAULT_WAKE_PHRASES;
+    }
+  });
+  const wakeGateRef = useRef<VoiceInteractionGate | null>(null);
+  if (!wakeGateRef.current) wakeGateRef.current = new VoiceInteractionGate(wakePhrases);
 
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequest | null>(null);
   const [toastBanner, setToastBanner] = useState('');
@@ -151,7 +193,10 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
   const continuousRef = useRef(true);
   const mutedRef = useRef(false);
   const resumeTimerRef = useRef<number | null>(null);
+  const followUpTimerRef = useRef<number | null>(null);
   const startListeningRef = useRef<(() => Promise<void>) | null>(null);
+  const manualTurnRef = useRef(false);
+  const captureGenerationRef = useRef(0);
 
   useEffect(() => {
     continuousRef.current = continuousMode;
@@ -167,6 +212,27 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem(DEMO_STORAGE_KEY, v ? '1' : '0');
     } catch {
       // ignore storage failure
+    }
+  }, []);
+
+  const setWakePhrases = useCallback((phrases: string[]) => {
+    const cleaned = [...new Set(phrases.map((phrase) => phrase.trim()).filter(Boolean))];
+    const next = cleaned.length > 0 ? cleaned : DEFAULT_WAKE_PHRASES;
+    wakeGateRef.current?.setWakePhrases(next);
+    setWakePhrasesState(next);
+    try {
+      localStorage.setItem(WAKE_PHRASES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Keep the current session's phrases if browser storage is unavailable.
+    }
+  }, []);
+
+  const setContinuousMode = useCallback((enabled: boolean) => {
+    setContinuousModeState(enabled);
+    try {
+      localStorage.setItem(CONTINUOUS_VOICE_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // The control still applies for this session if storage is unavailable.
     }
   }, []);
 
@@ -248,8 +314,15 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       resumeTimerRef.current = null;
     }
     if (cancel) {
+      captureGenerationRef.current += 1;
       manualCancelRef.current = true;
       conversationActiveRef.current = false;
+      manualTurnRef.current = false;
+      if (followUpTimerRef.current !== null) {
+        window.clearTimeout(followUpTimerRef.current);
+        followUpTimerRef.current = null;
+      }
+      wakeGateRef.current?.reset();
     }
     clearVad();
     try {
@@ -317,10 +390,39 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     }, 350);
   }, []);
 
+  const armConversationTimeout = useCallback(() => {
+    if (followUpTimerRef.current !== null) {
+      window.clearTimeout(followUpTimerRef.current);
+      followUpTimerRef.current = null;
+    }
+    if (!continuousRef.current) return;
+    followUpTimerRef.current = window.setTimeout(() => {
+      followUpTimerRef.current = null;
+      const state = wakeGateRef.current?.expire(Date.now());
+      if (state !== 'cooldown') return;
+      setVoiceState('cooldown');
+      followUpTimerRef.current = window.setTimeout(() => {
+        followUpTimerRef.current = null;
+        wakeGateRef.current?.expire(Date.now() + 1);
+        if (continuousRef.current && !mutedRef.current) {
+          setVoiceState('passive_listening');
+        } else {
+          setVoiceState('idle');
+        }
+      }, 800);
+    }, FOLLOW_UP_TIMEOUT_MS + 10);
+  }, []);
+
+  const finishSpeaking = useCallback(() => {
+    wakeGateRef.current?.markWaitingForResponse();
+    setVoiceState(continuousRef.current ? 'waiting_for_response' : 'idle');
+    armConversationTimeout();
+    scheduleAutoResume();
+  }, [armConversationTimeout, scheduleAutoResume]);
+
   const speakWithOsFallback = useCallback((clean: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
-      scheduleAutoResume();
+      finishSpeaking();
       return;
     }
     try {
@@ -336,20 +438,17 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       if (preferred) utter.voice = preferred;
       utter.rate = 0.98;
       utter.pitch = 1.0;
-      const doneSpeaking = () => {
-        setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
-        scheduleAutoResume();
-      };
+      const doneSpeaking = finishSpeaking;
       utter.onstart = () => setVoiceState('speaking');
       utter.onend = doneSpeaking;
       utter.onerror = doneSpeaking;
+      wakeGateRef.current?.markSpeaking();
       setVoiceState('speaking');
       synth.speak(utter);
     } catch {
-      setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
-      scheduleAutoResume();
+      finishSpeaking();
     }
-  }, [scheduleAutoResume]);
+  }, [finishSpeaking]);
 
   const speakText = useCallback((rawText: string) => {
     const clean = rawText
@@ -358,12 +457,13 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean) {
-      scheduleAutoResume();
+      finishSpeaking();
       return;
     }
     stopSpeechAudio();
     const ctrl = new AbortController();
     ttsAbortRef.current = ctrl;
+    wakeGateRef.current?.markSpeaking();
     setVoiceState('speaking');
     // Prefer local CPU Piper VCTK Great Britain p304 via /v1/speech/synthesize.
     synthesizeSpeech(clean, { voiceId: 'p304', signal: ctrl.signal })
@@ -375,8 +475,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
         ttsAudioRef.current = audio;
         const done = () => {
           stopSpeechAudio();
-          setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
-          scheduleAutoResume();
+          finishSpeaking();
         };
         audio.onended = done;
         audio.onerror = done;
@@ -389,7 +488,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
         if (ctrl.signal.aborted) return;
         speakWithOsFallback(clean);
       });
-  }, [scheduleAutoResume, speakWithOsFallback, stopSpeechAudio]);
+  }, [finishSpeaking, speakWithOsFallback, stopSpeechAudio]);
 
   const requestApproval = useCallback((req: Omit<ApprovalRequest, 'id'>) => {
     setPendingApproval({ ...req, id: `apr-${Date.now()}` });
@@ -728,11 +827,75 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     [pushAudit, speakText, status?.model, stopMedia],
   );
 
+  const generateMorningBriefing = useCallback(async (transcript: string) => {
+    setLastTranscript(transcript);
+    setVoiceState('processing');
+    setVoiceFeedback('Preparing your morning briefing locally...');
+    setVoiceFeedbackKind('llm');
+    setMessages((prev) => [
+      ...prev,
+      { id: `u-${Date.now()}`, role: 'user', content: transcript, timestamp: nowTime() },
+    ]);
+
+    try {
+      const res = await apiFetch('/api/digest/generate', { method: 'POST' });
+      if (!res.ok) {
+        const detail = await res.text().catch(() => res.statusText);
+        throw new Error(`Morning briefing failed (${res.status}): ${detail.slice(0, 160)}`);
+      }
+      const data = (await res.json()) as { text?: string };
+      const reply = data.text?.trim();
+      if (!reply) throw new Error('Morning briefing returned no text.');
+
+      setVoiceFeedback(reply.length > 220 ? `${reply.slice(0, 220)}…` : reply);
+      setVoiceFeedbackKind('ok');
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          content: reply,
+          timestamp: nowTime(),
+          route: 'deterministic',
+          toolsUsed: ['morning_digest'],
+        },
+      ]);
+      pushAudit({
+        action: 'morning_digest.generate',
+        trigger: 'Voice wake phrase',
+        reason: 'Direct “Good Morning BayMax” address started the existing local digest workflow',
+        dataAccessed: ['morning_digest'],
+        status: 'ok',
+        approvalStatus: 'not_required',
+      });
+      speakText(reply);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Morning briefing failed.';
+      setVoiceState('idle');
+      setVoiceFeedback(message);
+      setVoiceFeedbackKind('warn');
+      pushAudit({
+        action: 'morning_digest.generate',
+        trigger: 'Voice wake phrase',
+        reason: 'The local morning digest workflow failed',
+        dataAccessed: ['morning_digest'],
+        status: 'failed',
+        approvalStatus: 'not_required',
+        error: message,
+      });
+    }
+  }, [pushAudit, speakText]);
+
   const toggleMute = useCallback(() => {
     if (voiceState === 'muted') {
+      wakeGateRef.current?.reset();
       setVoiceState('idle');
       setVoiceFeedback('Ready to assist.');
       setVoiceFeedbackKind('idle');
+      if (continuousRef.current) {
+        conversationActiveRef.current = true;
+        window.setTimeout(() => void startListeningRef.current?.(), 0);
+      }
     } else {
       stopMedia(true);
       stopSpeechAudio();
@@ -749,17 +912,27 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     }
     stopSpeechAudio();
     if (voiceState === 'speaking') {
-      setVoiceState('idle');
-      setVoiceFeedback('Response interrupted · Ready to assist.');
+      wakeGateRef.current?.markWaitingForResponse();
+      setVoiceState(continuousRef.current ? 'waiting_for_response' : 'idle');
+      setVoiceFeedback('Response interrupted · You can continue speaking.');
       setVoiceFeedbackKind('idle');
+      armConversationTimeout();
+      scheduleAutoResume();
       setMessages((prev) =>
         prev.map((m, i) => (i === prev.length - 1 && m.role === 'assistant' ? { ...m, interrupted: true } : m)),
       );
     }
-  }, [stopSpeechAudio, voiceState]);
+  }, [armConversationTimeout, scheduleAutoResume, stopSpeechAudio, voiceState]);
 
   const startListening = useCallback(async () => {
     if (mutedRef.current) return;
+    if (continuousRef.current && !manualTurnRef.current && !hasLocalSpeechBackend()) {
+      conversationActiveRef.current = false;
+      setVoiceState('idle');
+      setVoiceFeedback('Passive wake detection is disabled because the configured speech service is not local.');
+      setVoiceFeedbackKind('warn');
+      return;
+    }
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         setVoiceFeedback('Microphone API unavailable — use text input or Spacebar command.');
@@ -767,17 +940,22 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (mutedRef.current || (!continuousRef.current && !manualTurnRef.current)) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       streamRef.current = stream;
       chunksRef.current = [];
       manualCancelRef.current = false;
       conversationActiveRef.current = true;
-      setVoiceState('listening');
+      const active = wakeGateRef.current?.isActive() ?? false;
+      setVoiceState(active ? 'active_conversation' : 'passive_listening');
       setVoiceFeedback(
-        continuousRef.current
-          ? 'Listening... just pause when you finish speaking.'
-          : 'Listening...',
+        active
+          ? 'BayMax is listening for a follow-up.'
+          : 'Monitoring locally for a wake phrase. Ordinary conversation stays private and silent.',
       );
-      setVoiceFeedbackKind('llm');
+      setVoiceFeedbackKind(active ? 'llm' : 'idle');
 
       if (typeof MediaRecorder !== 'undefined') {
         const rec = new MediaRecorder(stream);
@@ -787,40 +965,101 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
         };
         rec.onstop = async () => {
           clearVad();
+          const captureGeneration = captureGenerationRef.current;
           const cancelled = manualCancelRef.current;
           manualCancelRef.current = false;
+          const manualTurn = manualTurnRef.current;
+          manualTurnRef.current = false;
           const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' });
           chunksRef.current = [];
           stream.getTracks().forEach((tr) => tr.stop());
           streamRef.current = null;
           recorderRef.current = null;
 
-          if (cancelled) return;
-          if (blob.size < 400) {
-            setVoiceState('idle');
-            setVoiceFeedback('No speech detected · Tap to speak again.');
-            setVoiceFeedbackKind('idle');
-            conversationActiveRef.current = false;
+          if (cancelled) {
+            scheduleAutoResume();
             return;
           }
-          setVoiceState('processing');
-          setVoiceFeedback('Transcribing locally on CPU (0 MiB VRAM)...');
+          if (blob.size < 400) {
+            setVoiceState(continuousRef.current ? 'passive_listening' : 'idle');
+            setVoiceFeedback(
+              continuousRef.current
+                ? 'Listening locally for a wake phrase.'
+                : 'No speech detected · Tap to speak again.',
+            );
+            setVoiceFeedbackKind('idle');
+            if (!continuousRef.current) conversationActiveRef.current = false;
+            scheduleAutoResume();
+            return;
+          }
+          setVoiceFeedback('Checking the local transcript for direct address...');
           try {
             const res = await transcribeAudio(blob);
+            if (
+              captureGeneration !== captureGenerationRef.current ||
+              mutedRef.current ||
+              (!continuousRef.current && !manualTurn)
+            ) {
+              return;
+            }
             if (res.text?.trim()) {
-              await submitCommand(res.text.trim());
+              const transcript = res.text.trim();
+              const gate = wakeGateRef.current;
+              let decision = gate?.process(transcript) ?? { kind: 'ignored' as const };
+              if (manualTurn && decision.kind === 'ignored') {
+                decision = { kind: 'command', text: transcript };
+              }
+              if (decision.kind === 'ignored') {
+                const state = gate?.state;
+                setVoiceState(
+                  state === 'cooldown'
+                    ? 'cooldown'
+                    : continuousRef.current
+                      ? 'passive_listening'
+                      : 'idle',
+                );
+                setVoiceFeedback('No wake phrase detected · BayMax stayed silent.');
+                setVoiceFeedbackKind('idle');
+                scheduleAutoResume();
+                return;
+              }
+
+              gate?.markProcessing();
+              setVoiceState('wake_detected');
+              if (decision.kind === 'wake') {
+                setVoiceFeedback('BayMax is ready for your request.');
+                speakText("I'm here.");
+                return;
+              }
+              if (decision.kind === 'morning_briefing') {
+                await generateMorningBriefing(transcript);
+                if (gate?.state === 'processing') {
+                  gate.markWaitingForResponse();
+                  setVoiceState('waiting_for_response');
+                  armConversationTimeout();
+                }
+                return;
+              }
+
+              await submitCommand(decision.text);
+              if (gate?.state === 'processing') {
+                gate.markWaitingForResponse();
+                setVoiceState(continuousRef.current ? 'waiting_for_response' : 'idle');
+                armConversationTimeout();
+              }
             } else {
-              setVoiceState('idle');
-              setVoiceFeedback('Didn’t catch that · Listening again or tap to stop.');
+              setVoiceState(continuousRef.current ? 'passive_listening' : 'idle');
+              setVoiceFeedback('No speech detected · BayMax stayed silent.');
               setVoiceFeedbackKind('idle');
-              conversationActiveRef.current = false;
+              if (!continuousRef.current) conversationActiveRef.current = false;
+              scheduleAutoResume();
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'Transcription failed.';
-            setVoiceState('idle');
+            setVoiceState(continuousRef.current ? 'passive_listening' : 'idle');
             setVoiceFeedback(`STT error: ${msg}`);
             setVoiceFeedbackKind('warn');
-            conversationActiveRef.current = false;
+            conversationActiveRef.current = continuousRef.current;
             pushAudit({
               action: 'speech.transcribe',
               trigger: 'Microphone orb',
@@ -830,6 +1069,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
               approvalStatus: 'not_required',
               error: msg,
             });
+            scheduleAutoResume();
           }
         };
         rec.start();
@@ -872,11 +1112,15 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
               if (rec.state === 'recording') rec.stop();
             } else if (!speechStarted && totalMs >= 12000) {
               manualCancelRef.current = true;
-              conversationActiveRef.current = false;
+              conversationActiveRef.current = continuousRef.current;
               clearVad();
               if (rec.state === 'recording') rec.stop();
-              setVoiceState('idle');
-              setVoiceFeedback('No speech heard — tap the orb when ready.');
+              setVoiceState(continuousRef.current ? 'passive_listening' : 'idle');
+              setVoiceFeedback(
+                continuousRef.current
+                  ? 'Listening locally for a wake phrase.'
+                  : 'No speech heard — tap the orb when ready.',
+              );
               setVoiceFeedbackKind('idle');
             }
           }, 80);
@@ -899,11 +1143,32 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       setVoiceFeedback(`${detail} (${name})`);
       setVoiceFeedbackKind('warn');
     }
-  }, [clearVad, pushAudit, submitCommand]);
+  }, [
+    armConversationTimeout,
+    clearVad,
+    generateMorningBriefing,
+    pushAudit,
+    scheduleAutoResume,
+    speakText,
+    submitCommand,
+  ]);
 
   useEffect(() => {
     startListeningRef.current = startListening;
   }, [startListening]);
+
+  useEffect(() => {
+    if (!continuousMode) {
+      conversationActiveRef.current = false;
+      stopMedia(true);
+      if (!mutedRef.current) setVoiceState('idle');
+      return;
+    }
+    if (!mutedRef.current && !streamRef.current && !recorderRef.current) {
+      conversationActiveRef.current = true;
+      window.setTimeout(() => void startListeningRef.current?.(), 0);
+    }
+  }, [continuousMode, stopMedia]);
 
   const toggleVoice = useCallback(async () => {
     if (voiceState === 'muted') return;
@@ -911,13 +1176,24 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       interruptSpeaking();
       return;
     }
-    if (voiceState === 'listening') {
-      // Manual tap during listening finishes and submits right away.
-      conversationActiveRef.current = false;
+    if (voiceState === 'processing' || voiceState === 'wake_detected') return;
+    if (
+      voiceState === 'listening' ||
+      voiceState === 'passive_listening' ||
+      voiceState === 'active_conversation' ||
+      voiceState === 'waiting_for_response' ||
+      voiceState === 'cooldown'
+    ) {
+      manualTurnRef.current = true;
+      conversationActiveRef.current = continuousRef.current;
       const rec = recorderRef.current;
       if (rec && rec.state !== 'inactive') {
         clearVad();
         rec.stop();
+        return;
+      }
+      if (continuousRef.current) {
+        await startListening();
         return;
       }
       stopMedia(true);
@@ -926,6 +1202,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       setVoiceFeedbackKind('idle');
       return;
     }
+    manualTurnRef.current = true;
     await startListening();
   }, [clearVad, interruptSpeaking, startListening, stopMedia, voiceState]);
 
@@ -1150,6 +1427,8 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     lastTranscript,
     voiceFeedback,
     voiceFeedbackKind,
+    wakePhrases,
+    setWakePhrases,
     toggleVoice,
     toggleMute,
     interruptSpeaking,

@@ -35,10 +35,15 @@ export function VoiceCore({
   onToggleMute: () => void;
   onInterrupt?: () => void;
 }) {
+  const listening =
+    state === 'listening' ||
+    state === 'passive_listening' ||
+    state === 'active_conversation' ||
+    state === 'waiting_for_response';
   const animClass =
     state === 'muted'
       ? ''
-      : state === 'listening' || state === 'speaking'
+      : listening || state === 'speaking'
         ? 'aura-wave-active'
         : state === 'processing'
           ? 'aura-wave-process'
@@ -50,13 +55,23 @@ export function VoiceCore({
   const stateTitle =
     state === 'muted'
       ? 'Microphone muted'
-      : state === 'listening'
-        ? 'Listening...'
-        : state === 'processing'
-          ? 'Processing your request...'
-          : state === 'speaking'
-            ? 'Speaking...'
-            : 'Tap to speak';
+      : state === 'passive_listening'
+        ? 'Passive listening'
+        : state === 'wake_detected'
+          ? 'BayMax addressed'
+          : state === 'active_conversation'
+            ? 'Conversation active'
+            : state === 'waiting_for_response'
+              ? 'Ready for a follow-up'
+              : state === 'cooldown'
+                ? 'Returning to passive listening'
+                : state === 'listening'
+                  ? 'Listening...'
+                  : state === 'processing'
+                    ? 'Processing your request...'
+                    : state === 'speaking'
+                      ? 'Speaking...'
+                      : 'Tap to speak';
 
   const feedbackColor =
     feedbackKind === 'warn'
@@ -105,7 +120,7 @@ export function VoiceCore({
                   background: state === 'muted' ? 'rgba(148,163,184,0.22)' : barColorLeft(i, leftBars.length),
                   animationDelay: `${(i * 75) % 900}ms`,
                   opacity: state === 'muted' ? 0.35 : 0.45 + (i / leftBars.length) * 0.55,
-                  boxShadow: state === 'listening' || state === 'speaking' ? `0 0 8px ${barColorLeft(i, leftBars.length)}66` : 'none',
+                  boxShadow: listening || state === 'speaking' ? `0 0 8px ${barColorLeft(i, leftBars.length)}66` : 'none',
                 }}
               />
             );
@@ -125,7 +140,7 @@ export function VoiceCore({
           <button
             type="button"
             onClick={onToggleVoice}
-            aria-label={state === 'listening' ? 'Stop listening' : state === 'speaking' ? 'Interrupt response' : 'Tap to speak'}
+            aria-label={listening ? 'Process current speech' : state === 'speaking' ? 'Interrupt response' : 'Tap to speak'}
             className="relative z-10 w-[calc(100%-10px)] h-[calc(100%-10px)] rounded-full flex items-center justify-center transition-transform duration-150 active:scale-95 cursor-pointer"
             style={{
               background:
@@ -145,7 +160,7 @@ export function VoiceCore({
                 strokeWidth={1.6}
                 style={{
                   filter:
-                    state === 'listening'
+                    listening
                       ? 'drop-shadow(0 0 12px rgba(56, 189, 248, 0.85))'
                       : 'drop-shadow(0 0 8px rgba(148, 163, 255, 0.45))',
                 }}
@@ -173,7 +188,7 @@ export function VoiceCore({
                   background: state === 'muted' ? 'rgba(148,163,184,0.22)' : barColorRight(i, rightBars.length),
                   animationDelay: `${(i * 95 + 140) % 900}ms`,
                   opacity: state === 'muted' ? 0.35 : 0.95 - (i / rightBars.length) * 0.52,
-                  boxShadow: state === 'listening' || state === 'speaking' ? `0 0 8px ${barColorRight(i, rightBars.length)}66` : 'none',
+                  boxShadow: listening || state === 'speaking' ? `0 0 8px ${barColorRight(i, rightBars.length)}66` : 'none',
                 }}
               />
             );
