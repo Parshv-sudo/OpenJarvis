@@ -12,7 +12,6 @@ Supports two modes:
 
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import logging
 import re
@@ -102,6 +101,8 @@ class OrchestratorAgent(ToolUsingAgent):
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
         before_tool_call: Optional[Callable[[str, dict[str, Any]], bool]] = None,
+        approval_gate: Optional[Any] = None,
+        task_id: str = "",
     ) -> None:
         super().__init__(
             engine,
@@ -117,6 +118,9 @@ class OrchestratorAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            approval_gate=approval_gate,
+            task_id=task_id,
+            before_tool_call=before_tool_call,
         )
         self._mode = mode
         self._system_prompt = system_prompt
@@ -129,6 +133,19 @@ class OrchestratorAgent(ToolUsingAgent):
         context: Optional[AgentContext] = None,
         **kwargs: Any,
     ) -> AgentResult:
+        metadata = getattr(context, "metadata", {}) if context is not None else {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        run_actor = str(kwargs.pop("actor_id", metadata.get("actor_id", "")) or "")
+        run_task = str(kwargs.pop("task_id", metadata.get("task_id", "")) or "")
+        run_context = kwargs.pop("execution_context", metadata)
+        if not isinstance(run_context, dict):
+            run_context = {"execution_context": str(run_context)}
+        self._set_execution_context(
+            actor_id=run_actor,
+            task_id=run_task,
+            execution_context=run_context,
+        )
         if self._mode == "structured":
             return self._run_structured(input, context, **kwargs)
         return self._run_function_calling(input, context, **kwargs)
@@ -241,26 +258,17 @@ class OrchestratorAgent(ToolUsingAgent):
                         parsed["input"],
                     ),
                 )
-                denial = self._check_tool_allowed(tool_call)
-                if denial is not None:
-                    tool_result = denial
-                else:
-                    # Same loop-guard check as function-calling mode: without
-                    # it a model repeating one call was only stopped by
-                    # max_turns.
-                    verdict = (
-                        self._loop_guard.check_call(tool_call.name, tool_call.arguments)
-                        if self._loop_guard
-                        else None
+                tool_results = self._execute_governed_calls([tool_call])
+                tool_result = (
+                    tool_results[0]
+                    if tool_results
+                    else ToolResult(
+                        tool_name=tool_call.name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
                     )
-                    if verdict is not None and verdict.blocked:
-                        tool_result = ToolResult(
-                            tool_name=tool_call.name,
-                            content=f"Loop guard: {verdict.reason}",
-                            success=False,
-                        )
-                    else:
-                        tool_result = self._executor.execute(tool_call)
+                )
                 all_tool_results.append(tool_result)
 
                 if tool_result.success:
@@ -271,6 +279,17 @@ class OrchestratorAgent(ToolUsingAgent):
                         f"{tool_result.content}"
                     )
                 messages.append(Message(role=Role.USER, content=observation))
+                if (
+                    tool_result.metadata.get("denied") is True
+                    or tool_result.metadata.get("authorization_failure") is True
+                ):
+                    self._emit_turn_end(turns=turns)
+                    return AgentResult(
+                        content="Execution stopped because the tool invocation was denied.",
+                        tool_results=all_tool_results,
+                        turns=turns,
+                        metadata={"security_denied": True},
+                    )
                 continue
 
             # Neither -> treat content as final answer
@@ -491,109 +510,43 @@ class OrchestratorAgent(ToolUsingAgent):
                 )
             )
 
-            # Execute each tool (with loop guard check) and append results
-            if self._parallel_tools and len(tool_calls) > 1:
-                # Governance callbacks often wrap stateful policy engines and
-                # are not assumed to be thread-safe. Evaluate them in request
-                # order before dispatching the approved tool work in parallel.
-                results_map: dict[int, tuple[ToolCall, ToolResult]] = {}
-                approved_calls: list[ToolCall] = []
-                for tc in tool_calls:
-                    denial = self._check_tool_allowed(tc)
-                    if denial is None:
-                        approved_calls.append(tc)
-                    else:
-                        results_map[id(tc)] = (tc, denial)
-
-                def _exec_tool(tc: ToolCall) -> tuple:
-                    if self._loop_guard:
-                        verdict = self._loop_guard.check_call(
-                            tc.name,
-                            tc.arguments,
-                        )
-                        if verdict.blocked:
-                            return tc, ToolResult(
-                                tool_name=tc.name,
-                                content=f"Loop guard: {verdict.reason}",
-                                success=False,
-                            )
-                    return tc, self._executor.execute(tc)
-
-                if approved_calls:
-                    with concurrent.futures.ThreadPoolExecutor(
-                        max_workers=len(approved_calls),
-                    ) as pool:
-                        futures = {
-                            pool.submit(_exec_tool, tc): tc for tc in approved_calls
-                        }
-                        for future in concurrent.futures.as_completed(futures):
-                            tc_orig = futures[future]
-                            results_map[id(tc_orig)] = future.result()
-
-                # Append results in original order
-                for tc in tool_calls:
-                    _, tool_result = results_map[id(tc)]
-                    all_tool_results.append(tool_result)
-                    messages.append(
-                        Message(
-                            role=Role.TOOL,
-                            content=tool_result.content,
-                            tool_call_id=tc.id,
-                            name=tc.name,
-                        )
+            # Canonical governed execution: one ToolExecutor dispatch path,
+            # sequential by default, parallel only for explicitly safe tools.
+            tool_results = self._execute_governed_calls(
+                tool_calls,
+                parallel=(self._parallel_tools and len(tool_calls) > 1),
+            )
+            security_denied = False
+            for tc, tool_result in zip(tool_calls, tool_results):
+                all_tool_results.append(tool_result)
+                messages.append(
+                    Message(
+                        role=Role.TOOL,
+                        content=tool_result.content,
+                        tool_call_id=tc.id,
+                        name=tc.name,
                     )
-            else:
-                # Sequential execution
-                for tc in tool_calls:
-                    # Governance hook check before execution
-                    denial = self._check_tool_allowed(tc)
-                    if denial is not None:
-                        all_tool_results.append(denial)
-                        messages.append(
-                            Message(
-                                role=Role.TOOL,
-                                content=denial.content,
-                                tool_call_id=tc.id,
-                                name=tc.name,
-                            )
-                        )
-                        continue
-
-                    # Loop guard check before execution
-                    if self._loop_guard:
-                        verdict = self._loop_guard.check_call(
-                            tc.name,
-                            tc.arguments,
-                        )
-                        if verdict.blocked:
-                            tool_result = ToolResult(
-                                tool_name=tc.name,
-                                content=f"Loop guard: {verdict.reason}",
-                                success=False,
-                            )
-                            all_tool_results.append(tool_result)
-                            messages.append(
-                                Message(
-                                    role=Role.TOOL,
-                                    content=tool_result.content,
-                                    tool_call_id=tc.id,
-                                    name=tc.name,
-                                )
-                            )
-                            continue
-
-                    tool_result = self._executor.execute(tc)
-                    all_tool_results.append(tool_result)
-
-                    # Append tool response message
-                    messages.append(
-                        Message(
-                            role=Role.TOOL,
-                            content=tool_result.content,
-                            tool_call_id=tc.id,
-                            name=tc.name,
-                        )
-                    )
+                )
+                if (
+                    tool_result.metadata.get("denied") is True
+                    or tool_result.metadata.get("authorization_failure") is True
+                ):
+                    security_denied = True
+            if security_denied:
+                self._emit_turn_end(turns=turns)
+                return AgentResult(
+                    content="Execution stopped because the tool invocation was denied.",
+                    tool_results=all_tool_results,
+                    turns=turns,
+                    metadata={
+                        "security_denied": True,
+                        "prompt_tokens": total_prompt_tokens,
+                        "completion_tokens": total_completion_tokens,
+                        "total_tokens": (
+                            total_prompt_tokens + total_completion_tokens
+                        ),
+                    },
+                )
 
         # Max turns exceeded
         final_content = self._strip_think_tags(content) if content else ""

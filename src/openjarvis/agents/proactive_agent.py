@@ -413,7 +413,13 @@ class ProactiveAgent(ToolUsingAgent):
                 }
             ),
         )
-        collect_result = self._executor.execute(collect_call)
+        collect_results = self._execute_governed_calls([collect_call])
+        collect_result = collect_results[0] if collect_results else ToolResult(
+            tool_name=collect_call.name,
+            content="Tool execution was blocked.",
+            success=False,
+            metadata={"denied": True, "denial_type": "blocked"},
+        )
         if not collect_result.success or not collect_result.content.strip():
             self._emit_turn_end(turns=1)
             return AgentResult(
@@ -502,7 +508,13 @@ class ProactiveAgent(ToolUsingAgent):
                 name="execute_pending_actions",
                 arguments=json.dumps({"action_ids": auto_approve_ids}),
             )
-            exec_result = self._executor.execute(exec_call)
+            exec_results = self._execute_governed_calls([exec_call])
+            exec_result = exec_results[0] if exec_results else ToolResult(
+                tool_name=exec_call.name,
+                content="Tool execution was blocked.",
+                success=False,
+                metadata={"denied": True, "denial_type": "blocked"},
+            )
             if exec_result.success and exec_result.content:
                 try:
                     executed_results = json.loads(exec_result.content)
@@ -523,7 +535,7 @@ class ProactiveAgent(ToolUsingAgent):
                     }
                 ),
             )
-            self._executor.execute(send_call)
+            send_results = self._execute_governed_calls([send_call])
             for action in pending_actions:
                 store.update_status(action.id, action.status, notification_sent=True)
 

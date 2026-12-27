@@ -186,7 +186,17 @@ class OperativeAgent(ToolUsingAgent):
                         )
                         continue
 
-                tool_result = self._executor.execute(tc)
+                tool_results = self._execute_governed_calls([tc])
+                tool_result = (
+                    tool_results[0]
+                    if tool_results
+                    else ToolResult(
+                        tool_name=tc.name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
+                    )
+                )
                 all_tool_results.append(tool_result)
 
                 # Track if agent stored state via memory_store

@@ -316,28 +316,17 @@ class DeepResearchAgent(ToolUsingAgent):
                     name=_tc_name(tc_raw),
                     arguments=_tc_args(tc_raw),
                 )
-
-                # Loop guard check before execution
-                if self._loop_guard:
-                    verdict = self._loop_guard.check_call(tc.name, tc.arguments)
-                    if verdict.blocked:
-                        tool_result = ToolResult(
-                            tool_name=tc.name,
-                            content=f"Loop guard: {verdict.reason}",
-                            success=False,
-                        )
-                        all_tool_results.append(tool_result)
-                        messages.append(
-                            Message(
-                                role=Role.TOOL,
-                                content=tool_result.content,
-                                tool_call_id=tc.id,
-                                name=tc.name,
-                            )
-                        )
-                        continue
-
-                tool_result = self._executor.execute(tc)
+                tool_results = self._execute_governed_calls([tc])
+                tool_result = (
+                    tool_results[0]
+                    if tool_results
+                    else ToolResult(
+                        tool_name=tc.name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
+                    )
+                )
                 all_tool_results.append(tool_result)
 
                 messages.append(
@@ -348,6 +337,17 @@ class DeepResearchAgent(ToolUsingAgent):
                         name=tc.name,
                     )
                 )
+                if (
+                    tool_result.metadata.get("denied") is True
+                    or tool_result.metadata.get("authorization_failure") is True
+                ):
+                    self._emit_turn_end(turns=turns)
+                    return AgentResult(
+                        content="Execution stopped because the tool invocation was denied.",
+                        tool_results=all_tool_results,
+                        turns=turns,
+                        metadata={"security_denied": True, **total_usage},
+                    )
 
         # Max turns exceeded — do one final generation WITHOUT tools to force synthesis
         messages.append(

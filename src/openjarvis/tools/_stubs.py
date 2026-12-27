@@ -145,6 +145,15 @@ class ToolSpec:
     timeout_seconds: float = 30.0
     required_capabilities: List[str] = field(default_factory=list)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    # Optional governed-execution declarations.  These fields are advisory
+    # until explicitly set: parallel execution remains disabled unless all
+    # side-effect and dependency declarations are affirmative.
+    action: str = ""
+    target: str = ""
+    risk: str = ""
+    side_effect_free: bool = False
+    parallel_safe: bool = False
+    independent: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -244,6 +253,9 @@ class ToolExecutor:
         approval_gate: Optional[Any] = None,
         task_id: str = "",
         max_tool_calls_per_turn: int = 8,
+        before_tool_call: Optional[Callable[[str, dict[str, Any]], bool]] = None,
+        actor_id: str = "",
+        execution_context: Dict[str, Any] | None = None,
     ) -> None:
         if (
             isinstance(max_tool_calls_per_turn, bool)
@@ -261,6 +273,11 @@ class ToolExecutor:
         self._rate_limiter = rate_limiter
         self._approval_gate = approval_gate
         self._task_id = task_id
+        self._actor_id = actor_id or agent_id
+        self._execution_context = dict(execution_context or {})
+        self._before_tool_call = before_tool_call
+        self._governance_lock = threading.Lock()
+        self._governance_preflight: Dict[tuple[str, str, str], ToolResult | None] = {}
         self._max_tool_calls_per_turn = max_tool_calls_per_turn
         self._tool_calls_in_turn = 0
         self._model_turn_lock = threading.Lock()
@@ -428,6 +445,210 @@ class ToolExecutor:
             with self._taint_lock:
                 self._session_taint = None
 
+    def set_execution_context(
+        self,
+        *,
+        actor_id: str = "",
+        task_id: str = "",
+        execution_context: Dict[str, Any] | None = None,
+    ) -> None:
+        """Bind subsequent dispatch and approvals to an explicit execution scope."""
+        if actor_id:
+            self._actor_id = actor_id
+        if task_id:
+            self._task_id = task_id
+        if execution_context is not None:
+            self._execution_context = dict(execution_context)
+
+    @staticmethod
+    def _normalized_arguments(params: Dict[str, Any]) -> str:
+        """Return the canonical argument representation used for validation and approval."""
+        return json.dumps(params, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+    def _before_dispatch_denial(
+        self,
+        tool_call: ToolCall,
+        params: Dict[str, Any],
+    ) -> ToolResult | None:
+        """Run an optional policy hook after schema/capability checks, fail closed."""
+        preflight_key = (tool_call.id, tool_call.name, tool_call.arguments)
+        if preflight_key in self._governance_preflight:
+            return self._governance_preflight[preflight_key]
+        if self._before_tool_call is None:
+            return None
+        try:
+            with self._governance_lock:
+                allowed = self._before_tool_call(tool_call.name, dict(params))
+        except Exception:
+            logger.exception("before_tool_call hook failed for tool %s", tool_call.name)
+            return ToolResult(
+                tool_name=tool_call.name,
+                content="[Governance] governance check failed; execution denied.",
+                success=False,
+                metadata={"denied": True, "denial_type": "governance"},
+            )
+        if allowed is True:
+            return None
+        if not isinstance(allowed, bool):
+            logger.warning(
+                "before_tool_call hook returned non-bool %s for tool %s; denying",
+                type(allowed).__name__,
+                tool_call.name,
+            )
+        return ToolResult(
+            tool_name=tool_call.name,
+            content="[Governance] Governance policy denied the tool call.",
+            success=False,
+            metadata={"denied": True, "denial_type": "governance"},
+        )
+
+    def execute_many(
+        self,
+        tool_calls: List[ToolCall],
+        *,
+        parallel: bool = False,
+        stop_on_denial: bool = True,
+        loop_guard: Any = None,
+    ) -> List[ToolResult]:
+        """Execute one model-turn batch in governed sequential or explicit-parallel order."""
+        if not tool_calls:
+            return []
+
+        if parallel:
+            safe_calls: List[ToolCall] = []
+            unsafe_calls: Dict[str, str] = {}
+            for tc in tool_calls:
+                tool = self._all_tools.get(tc.name)
+                if tool is None:
+                    unsafe_calls[tc.id] = "unknown tool"
+                    continue
+                spec = tool.spec
+                metadata = dict(spec.metadata or {})
+                declaration = metadata.get("execution", {})
+                if isinstance(declaration, dict):
+                    metadata.update(declaration)
+                side_effect_free = bool(
+                    spec.side_effect_free or metadata.get("side_effect_free") is True
+                )
+                parallel_safe = bool(
+                    spec.parallel_safe or metadata.get("parallel_safe") is True
+                )
+                independent = bool(
+                    spec.independent or metadata.get("independent") is True
+                )
+                depends_on = metadata.get("depends_on") or metadata.get("prerequisite") or []
+                if isinstance(depends_on, str):
+                    depends_on = [depends_on]
+                if not (
+                    side_effect_free
+                    and parallel_safe
+                    and independent
+                    and not depends_on
+                ):
+                    unsafe_calls[tc.id] = (
+                        "tool lacks explicit side-effect-free, parallel-safe, "
+                        "and independent metadata"
+                    )
+                else:
+                    safe_calls.append(tc)
+
+            if len(safe_calls) == len(tool_calls):
+                preflight_results: Dict[str, ToolResult] = {}
+                for tc in safe_calls:
+                    try:
+                        params = json.loads(tc.arguments) if tc.arguments else {}
+                    except (json.JSONDecodeError, TypeError):
+                        params = {}
+                    if not isinstance(params, dict):
+                        params = {}
+                    denial = self._before_dispatch_denial(tc, params)
+                    key = (tc.id, tc.name, tc.arguments)
+                    self._governance_preflight[key] = denial
+                    if denial is not None:
+                        preflight_results[tc.id] = denial
+
+                def _execute(tc: ToolCall) -> ToolResult:
+                    if loop_guard:
+                        verdict = loop_guard.check_call(tc.name, tc.arguments)
+                        if verdict.blocked:
+                            return ToolResult(
+                                tool_name=tc.name,
+                                content=f"Loop guard: {verdict.reason}",
+                                success=False,
+                                metadata={"denied": True, "denial_type": "loop_guard"},
+                            )
+                    if tc.id in preflight_results:
+                        return preflight_results[tc.id]
+                    return self.execute(tc)
+
+                with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=len(safe_calls)
+                ) as pool:
+                    batch_results = list(pool.map(_execute, safe_calls))
+                for tc in safe_calls:
+                    self._governance_preflight.pop(
+                        (tc.id, tc.name, tc.arguments),
+                        None,
+                    )
+                return batch_results
+
+        results: List[ToolResult] = []
+        succeeded: set[str] = set()
+        for tc in tool_calls:
+            tool = self._all_tools.get(tc.name)
+            if tool is None:
+                result = self.execute(tc)
+            else:
+                spec = tool.spec
+                metadata = dict(spec.metadata or {})
+                declaration = metadata.get("execution", {})
+                if isinstance(declaration, dict):
+                    metadata.update(declaration)
+                prerequisites = metadata.get("depends_on") or metadata.get(
+                    "prerequisite"
+                ) or []
+                if isinstance(prerequisites, str):
+                    prerequisites = [prerequisites]
+                unmet = [name for name in prerequisites if name not in succeeded]
+                if unmet:
+                    result = ToolResult(
+                        tool_name=tc.name,
+                        content=(
+                            "Dependent tool call blocked; prerequisite(s) "
+                            f"did not succeed: {', '.join(unmet)}"
+                        ),
+                        success=False,
+                        metadata={
+                            "denied": True,
+                            "denial_type": "prerequisite",
+                            "prerequisites": unmet,
+                        },
+                    )
+                else:
+                    if loop_guard:
+                        verdict = loop_guard.check_call(tc.name, tc.arguments)
+                        if verdict.blocked:
+                            result = ToolResult(
+                                tool_name=tc.name,
+                                content=f"Loop guard: {verdict.reason}",
+                                success=False,
+                                metadata={"denied": True, "denial_type": "loop_guard"},
+                            )
+                        else:
+                            result = self.execute(tc)
+                    else:
+                        result = self.execute(tc)
+            results.append(result)
+            if result.success:
+                succeeded.add(tc.name)
+            if stop_on_denial and (
+                not result.success
+                or result.metadata.get("denied") is True
+                or result.metadata.get("authorization_failure") is True
+            ):
+                break
+        return results
+
     def execute(self, tool_call: ToolCall) -> ToolResult:
         """Parse arguments, dispatch to tool, measure latency, emit events."""
         with self._model_turn_lock:
@@ -440,6 +661,7 @@ class ToolExecutor:
                             f"({self._max_tool_calls_per_turn})."
                         ),
                         success=False,
+                        metadata={"denied": True, "denial_type": "tool_call_limit"},
                     )
                 self._tool_calls_in_turn += 1
 
@@ -449,6 +671,7 @@ class ToolExecutor:
                 tool_name=tool_call.name,
                 content=f"Unknown tool: {tool_call.name}",
                 success=False,
+                metadata={"denied": True, "denial_type": "unknown_tool"},
             )
         if tool_call.name in self._denied_tools:
             return ToolResult(
@@ -458,6 +681,7 @@ class ToolExecutor:
                     f"{self._denied_tools[tool_call.name]}."
                 ),
                 success=False,
+                metadata={"denied": True, "denial_type": "unclassified_or_denied"},
             )
 
         # Parse arguments
@@ -468,6 +692,7 @@ class ToolExecutor:
                 tool_name=tool_call.name,
                 content=f"Invalid arguments JSON: {exc}",
                 success=False,
+                metadata={"denied": True, "denial_type": "invalid_arguments"},
             )
         if not isinstance(params, dict):
             return ToolResult(
@@ -477,6 +702,7 @@ class ToolExecutor:
                     f"got {type(params).__name__}."
                 ),
                 success=False,
+                metadata={"denied": True, "denial_type": "invalid_arguments"},
             )
         validation_error = validate_tool_arguments(
             self._validators[tool_call.name],
@@ -488,6 +714,7 @@ class ToolExecutor:
                 tool_name=tool_call.name,
                 content=validation_error,
                 success=False,
+                metadata={"denied": True, "denial_type": "invalid_schema"},
             )
 
         # Rate limiting — checked before any other gate so a hammering
@@ -513,6 +740,7 @@ class ToolExecutor:
                         f" Retry after {wait_seconds:.1f}s."
                     ),
                     success=False,
+                    metadata={"denied": True, "denial_type": "rate_limit"},
                 )
 
         # Boundary guard: scan external tool arguments
@@ -529,6 +757,7 @@ class ToolExecutor:
                             f"got {type(params).__name__}."
                         ),
                         success=False,
+                        metadata={"denied": True, "denial_type": "invalid_arguments"},
                     )
                 validation_error = validate_tool_arguments(
                     self._validators[tool_call.name],
@@ -540,12 +769,14 @@ class ToolExecutor:
                         tool_name=tool_call.name,
                         content=validation_error,
                         success=False,
+                        metadata={"denied": True, "denial_type": "invalid_schema"},
                     )
             except Exception as exc:
                 return ToolResult(
                     tool_name=tool_call.name,
                     content=f"Security block: {exc}",
                     success=False,
+                    metadata={"denied": True, "denial_type": "security_block"},
                 )
 
         # RBAC capability check.  A built-in's canonical requirements are a
@@ -586,6 +817,12 @@ class ToolExecutor:
                             f" on tool '{tool_call.name}'."
                         ),
                         success=False,
+                        metadata={
+                            "denied": True,
+                            "authorization_failure": True,
+                            "denial_type": "capability",
+                            "capability": cap,
+                        },
                     )
 
         admin_capability = _ADMIN_TOOL_CAPABILITIES.get(tool_call.name)
@@ -604,6 +841,12 @@ class ToolExecutor:
                     f"'{admin_capability}' grant and interactive approval."
                 ),
                 success=False,
+                metadata={
+                    "denied": True,
+                    "authorization_failure": True,
+                    "denial_type": "administrative",
+                    "capability": admin_capability,
+                },
             )
 
         # Taint checking (sink policy). The effective taint is the union of any
@@ -634,9 +877,17 @@ class ToolExecutor:
                         tool_name=tool_call.name,
                         content=f"Taint violation: {violation}",
                         success=False,
+                        metadata={
+                            "denied": True,
+                            "authorization_failure": True,
+                            "denial_type": "taint",
+                        },
                     )
         except ImportError:
             pass
+        governance_denial = self._before_dispatch_denial(tool_call, params)
+        if governance_denial is not None:
+            return governance_denial
         # Remove internal taint key before passing to tool
         if isinstance(params, dict):
             params.pop("_taint", None)
@@ -650,27 +901,50 @@ class ToolExecutor:
         )
 
         safe_params = scrub_details(params)
+        normalized_arguments = self._normalized_arguments(params)
+        approval_capability = ",".join(sorted(set(required_capabilities)))
         if self._approval_gate is not None:
+            execution_metadata = dict(tool.spec.metadata or {})
+            nested_execution = execution_metadata.get("execution", {})
+            if isinstance(nested_execution, dict):
+                execution_metadata.update(nested_execution)
+            risk = str(
+                tool.spec.risk
+                or execution_metadata.get("risk")
+                or ""
+            ).lower()
+            governed_risky = (
+                risk in {"risky", "destructive", "external", "administrative", "admin"}
+            )
             tier = self._approval_gate.tier_for(
                 tool_call.name,
                 explicit_requires_confirmation=(
-                    tool.spec.requires_confirmation or admin_capability is not None
+                    tool.spec.requires_confirmation
+                    or admin_capability is not None
+                    or governed_risky
                 ),
             )
             req = ApprovalRequest(
                 task_id=self._task_id,
-                action=tool_call.name,
+                action=str(tool.spec.action or execution_metadata.get("action") or tool_call.name),
                 tier=tier,
                 target=str(
                     params.get("url")
                     or params.get("path")
                     or params.get("repo_path")
                     or params.get("site_id")
+                    or tool.spec.target
+                    or execution_metadata.get("target")
                     or tool_call.name
                 ),
                 summary=f"Execute tool '{tool_call.name}'",
                 details=safe_params if isinstance(safe_params, dict) else {"args": safe_params},
                 initiator=self._agent_id or "agent",
+                canonical_tool_name=tool_call.name,
+                normalized_arguments=normalized_arguments,
+                actor_id=self._actor_id or self._agent_id or "agent",
+                capability=approval_capability,
+                execution_context=dict(self._execution_context),
             )
             outcome = self._approval_gate.request_approval(req)
             if not outcome.allowed:
@@ -678,7 +952,13 @@ class ToolExecutor:
                     tool_name=tool_call.name,
                     content=f"Approval gate denied '{tool_call.name}': {outcome.reason}",
                     success=False,
-                    metadata={"approval_decision": outcome.decision, "tier": int(outcome.tier)},
+                    metadata={
+                        "denied": True,
+                        "authorization_failure": True,
+                        "denial_type": "approval",
+                        "approval_decision": outcome.decision,
+                        "tier": int(outcome.tier),
+                    },
                 )
         else:
             # Fallback fail-closed check when no ApprovalGate instance was passed:
@@ -704,16 +984,33 @@ class ToolExecutor:
                             " callback is available."
                         ),
                         success=False,
+                        metadata={
+                            "denied": True,
+                            "authorization_failure": True,
+                            "denial_type": "approval",
+                            "approval_decision": "no_callback",
+                        },
                     )
                 prompt = (
                     f"[TIER 3 — RISKY] Allow tool '{tool_call.name}'"
                     f" with args {safe_params}?"
                 )
-                if self._confirm_callback(prompt) is not True:
+                try:
+                    approved = self._confirm_callback(prompt)
+                except Exception:
+                    logger.exception("Tool approval callback failed for %s", tool_call.name)
+                    approved = False
+                if approved is not True:
                     return ToolResult(
                         tool_name=tool_call.name,
                         content=f"Tool '{tool_call.name}' execution denied by user.",
                         success=False,
+                        metadata={
+                            "denied": True,
+                            "authorization_failure": True,
+                            "denial_type": "approval",
+                            "approval_decision": "denied",
+                        },
                     )
 
         # Emit start event. ``agent`` carries the managed-agent UUID so the

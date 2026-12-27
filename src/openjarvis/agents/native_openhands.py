@@ -78,6 +78,9 @@ class NativeOpenHandsAgent(ToolUsingAgent):
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
+        approval_gate: Optional[Any] = None,
+        task_id: str = "",
+        before_tool_call: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -92,6 +95,9 @@ class NativeOpenHandsAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            approval_gate=approval_gate,
+            task_id=task_id,
+            before_tool_call=before_tool_call,
         )
 
     def _expand_urls(self, text: str) -> tuple[str, bool]:
@@ -411,8 +417,8 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                         tool_calls=native_calls,
                     )
                 )
-                for tc in native_calls:
-                    tool_result = self._executor.execute(tc)
+                tool_results = self._execute_governed_calls(native_calls)
+                for tc, tool_result in zip(native_calls, tool_results):
                     all_tool_results.append(tool_result)
                     obs_text = tool_result.content
                     if len(obs_text) > 4000:
@@ -425,6 +431,17 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                             name=tc.name,
                         )
                     )
+                    if (
+                        tool_result.metadata.get("denied") is True
+                        or tool_result.metadata.get("authorization_failure") is True
+                    ):
+                        self._emit_turn_end(turns=turns)
+                        return AgentResult(
+                            content="Execution stopped because the tool invocation was denied.",
+                            tool_results=all_tool_results,
+                            turns=turns,
+                            metadata={"security_denied": True},
+                        )
                 continue
 
             # --- Text-based fallback (CodeAct / Action-Input format) ---
@@ -440,7 +457,17 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                     name="code_interpreter",
                     arguments=_json.dumps({"code": code}),
                 )
-                tool_result = self._executor.execute(tool_call)
+                tool_results = self._execute_governed_calls([tool_call])
+                tool_result = (
+                    tool_results[0]
+                    if tool_results
+                    else ToolResult(
+                        tool_name=tool_call.name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
+                    )
+                )
                 all_tool_results.append(tool_result)
 
                 obs_text = tool_result.content
@@ -460,7 +487,17 @@ class NativeOpenHandsAgent(ToolUsingAgent):
                 tool_call = ToolCall(
                     id=f"tool_{turns}", name=action, arguments=action_input
                 )
-                tool_result = self._executor.execute(tool_call)
+                tool_results = self._execute_governed_calls([tool_call])
+                tool_result = (
+                    tool_results[0]
+                    if tool_results
+                    else ToolResult(
+                        tool_name=tool_call.name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
+                    )
+                )
                 all_tool_results.append(tool_result)
 
                 obs_text = tool_result.content

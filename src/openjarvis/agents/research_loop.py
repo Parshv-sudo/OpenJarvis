@@ -551,6 +551,11 @@ class ResearchAgent:
         max_tool_calls_per_turn: int = 8,
         capability_policy: Any = None,
         agent_id: str = "research",
+        approval_gate: Any = None,
+        interactive: bool = False,
+        confirm_callback: Optional[Callable[[str], bool]] = None,
+        task_id: str = "",
+        actor_id: str = "",
     ) -> None:
         self._engine = engine
         self._search = search
@@ -567,17 +572,24 @@ class ResearchAgent:
         self._available_sources_override = available_sources
         self._search_tool = _ResearchExecutorTool(self, "search")
         self._clarify_tool = _ResearchExecutorTool(self, "clarify")
-        self._tool_executor = ToolExecutor(
-            [self._search_tool, self._clarify_tool],
-            approval_gate=ApprovalGate(
+        if approval_gate is None:
+            approval_gate = ApprovalGate(
+                confirm_fn=confirm_callback,
                 tool_tiers={
                     "search": ApprovalTier.SAFE,
                     "clarify": ApprovalTier.SAFE,
-                }
-            ),
+                },
+            )
+        self._tool_executor = ToolExecutor(
+            [self._search_tool, self._clarify_tool],
+            approval_gate=approval_gate,
             capability_policy=capability_policy,
-            agent_id=agent_id,
+            agent_id=actor_id or agent_id,
             max_tool_calls_per_turn=max_tool_calls_per_turn,
+            interactive=interactive,
+            confirm_callback=confirm_callback,
+            task_id=task_id,
+            actor_id=actor_id or agent_id,
         )
 
     def _emit(self, event: Dict[str, Any]) -> None:
@@ -840,12 +852,20 @@ class ResearchAgent:
                         if isinstance(raw_args, str)
                         else json.dumps(raw_args)
                     )
-                    tool_result = self._tool_executor.execute(
-                        ToolCall(
-                            id=tc.get("id", ""),
-                            name=name,
-                            arguments=arguments,
-                        )
+                    tool_results = self._tool_executor.execute_many(
+                        [
+                            ToolCall(
+                                id=tc.get("id", ""),
+                                name=name,
+                                arguments=arguments,
+                            )
+                        ]
+                    )
+                    tool_result = tool_results[0] if tool_results else ToolResult(
+                        tool_name=name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
                     )
                     if not tool_result.success:
                         tool_output = json.dumps(

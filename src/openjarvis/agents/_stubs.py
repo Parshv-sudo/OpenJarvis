@@ -429,6 +429,9 @@ class ToolUsingAgent(BaseAgent):
         confirm_callback: Optional[Any] = None,
         skill_few_shot_examples: Optional[List[str]] = None,
         prompt_builder: Optional[Any] = None,
+        approval_gate: Optional[Any] = None,
+        task_id: str = "",
+        before_tool_call: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -444,6 +447,13 @@ class ToolUsingAgent(BaseAgent):
         from openjarvis.tools._stubs import ToolExecutor
 
         self._tools = tools or []
+        if approval_gate is None:
+            try:
+                from openjarvis.security.approval_gate import ApprovalGate
+
+                approval_gate = ApprovalGate(confirm_fn=confirm_callback)
+            except Exception:
+                approval_gate = None
         # Plan 2B I3: store optimized few-shot examples for agents to inject
         # into their own system prompt templates as appropriate.
         self._skill_few_shot_examples = list(skill_few_shot_examples or [])
@@ -461,6 +471,10 @@ class ToolUsingAgent(BaseAgent):
                 if max_tool_calls_per_turn is not None
                 else self._configured_tool_call_limit()
             ),
+            approval_gate=approval_gate,
+            task_id=task_id,
+            before_tool_call=before_tool_call,
+            actor_id=_aid,
         )
         self._tools = self._executor.available_tool_instances()
         # Resolve max_turns: explicit arg > config > class default > 10
@@ -496,6 +510,39 @@ class ToolUsingAgent(BaseAgent):
 
     def set_max_tool_calls_per_turn(self, limit: int) -> None:
         self._executor.set_max_tool_calls_per_turn(limit)
+
+    def _set_execution_context(
+        self,
+        *,
+        actor_id: str = "",
+        task_id: str = "",
+        execution_context: Dict[str, Any] | None = None,
+    ) -> None:
+        """Bind one agent run to its actor/task context for capability and approval checks."""
+        executor = getattr(self, "_executor", None)
+        if executor is not None:
+            executor.set_execution_context(
+                actor_id=actor_id,
+                task_id=task_id,
+                execution_context=execution_context,
+            )
+
+    def _execute_governed_calls(
+        self,
+        tool_calls: List[Any],
+        *,
+        parallel: bool = False,
+    ) -> List[ToolResult]:
+        """Use the canonical ToolExecutor ordering and stop rule for a tool batch."""
+        executor = getattr(self, "_executor", None)
+        if executor is None:
+            return []
+        return executor.execute_many(
+            tool_calls,
+            parallel=parallel,
+            stop_on_denial=True,
+            loop_guard=getattr(self, "_loop_guard", None),
+        )
 
     def _generate(self, messages: list[Message], **extra_kwargs: Any) -> dict:
         self._executor.begin_model_turn()

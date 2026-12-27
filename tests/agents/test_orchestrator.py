@@ -33,6 +33,9 @@ class _CalculatorStub(BaseTool):
                 "required": ["expression"],
             },
             required_capabilities=["test:calculator"],
+            side_effect_free=True,
+            parallel_safe=True,
+            independent=True,
         )
 
     def execute(self, **params) -> ToolResult:
@@ -56,6 +59,9 @@ class _ThinkStub(BaseTool):
                 "type": "object",
                 "properties": {"thought": {"type": "string"}},
             },
+            side_effect_free=True,
+            parallel_safe=True,
+            independent=True,
             required_capabilities=["test:think"],
         )
 
@@ -269,7 +275,7 @@ class TestOrchestratorAgent:
             tools=[_CalculatorStub()],
         )
         result = agent.run("Use unknown tool")
-        assert result.content == "Handled."
+        assert result.content == "Execution stopped because the tool invocation was denied."
         assert len(result.tool_results) == 1
         assert result.tool_results[0].success is False
 
@@ -602,6 +608,9 @@ class TestOrchestratorParallelTools:
                         "properties": {"id": {"type": "string"}},
                     },
                     required_capabilities=["test:slow"],
+                    side_effect_free=True,
+                    parallel_safe=True,
+                    independent=True,
                 )
 
             def execute(self, **params) -> ToolResult:
@@ -856,7 +865,7 @@ class TestOrchestratorGovernanceHook:
 
         result = agent.run("What is 2+2?")
 
-        assert result.content == "The answer is 4."
+        assert result.content == "Execution stopped because the tool invocation was denied."
         assert executed == []
         assert result.tool_results[0].success is False
         assert "governance check failed" in result.tool_results[0].content
@@ -935,7 +944,7 @@ class TestOrchestratorGovernanceHook:
 
         assert calls == []
         assert result.tool_results[0].success is False
-        assert "not an object" in result.tool_results[0].content
+        assert "got list" in result.tool_results[0].content
 
     @pytest.mark.parametrize(
         "decision",
