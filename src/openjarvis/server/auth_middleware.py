@@ -96,6 +96,37 @@ class AuthMiddleware(BaseHTTPMiddleware):
         )
 
 
+class OriginCheckMiddleware(BaseHTTPMiddleware):
+    """Reject cross-origin mutations to API routes."""
+
+    def __init__(self, app, allowed_origins: list[str]) -> None:  # noqa: ANN001
+        super().__init__(app)
+        self._allowed_origins = frozenset(allowed_origins)
+
+    async def dispatch(self, request: Request, call_next):  # noqa: ANN001
+        if request.method.upper() not in {
+            "GET",
+            "HEAD",
+            "OPTIONS",
+        } and self._is_api_path(request.url.path):
+            origin = request.headers.get("Origin")
+            same_origin = str(request.base_url).rstrip("/")
+            if (
+                origin
+                and origin.rstrip("/") != same_origin
+                and origin not in self._allowed_origins
+            ):
+                return JSONResponse(
+                    {"detail": "Untrusted request origin"},
+                    status_code=403,
+                )
+        return await call_next(request)
+
+    @staticmethod
+    def _is_api_path(path: str) -> bool:
+        return path.startswith("/v1/") or path.startswith("/api/")
+
+
 def generate_api_key() -> str:
     """Generate a new API key with ``oj_sk_`` prefix."""
     return f"oj_sk_{secrets.token_urlsafe(32)}"

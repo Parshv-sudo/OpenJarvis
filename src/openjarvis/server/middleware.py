@@ -4,7 +4,87 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["SECURITY_HEADERS", "create_security_middleware"]
+MAX_INGEST_REQUEST_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024
+
+__all__ = [
+    "MAX_INGEST_REQUEST_BYTES",
+    "MAX_UPLOAD_FILE_BYTES",
+    "RequestBodyLimitMiddleware",
+    "SECURITY_HEADERS",
+    "create_security_middleware",
+]
+
+
+class RequestBodyLimitMiddleware:
+    """Limit request bodies on document-ingestion routes."""
+
+    _LIMITED_PATHS = frozenset(
+        {
+            "/v1/connectors/upload/ingest",
+            "/v1/connectors/upload/ingest/files",
+        }
+    )
+
+    def __init__(self, app, max_bytes: int = MAX_INGEST_REQUEST_BYTES) -> None:  # noqa: ANN001
+        self.app = app
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
+        if (
+            scope["type"] != "http"
+            or scope["method"] != "POST"
+            or scope["path"] not in self._LIMITED_PATHS
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        try:
+            content_length = int(headers.get(b"content-length", b"0"))
+        except ValueError:
+            content_length = 0
+        if content_length > self._max_bytes:
+            await self._too_large(scope, receive, send)
+            return
+
+        received_bytes = 0
+        response_started = False
+
+        async def limited_receive():  # noqa: ANN001
+            nonlocal received_bytes
+            message = await receive()
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > self._max_bytes:
+                    raise _RequestBodyTooLarge
+            return message
+
+        async def track_response(message):  # noqa: ANN001
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, track_response)
+        except _RequestBodyTooLarge:
+            if response_started:
+                raise
+            await self._too_large(scope, receive, send)
+
+    async def _too_large(self, scope, receive, send) -> None:  # noqa: ANN001
+        from starlette.responses import JSONResponse
+
+        response = JSONResponse(
+            {"detail": f"Request body exceeds {self._max_bytes} bytes"},
+            status_code=413,
+        )
+        await response(scope, receive, send)
+
+
+class _RequestBodyTooLarge(Exception):
+    pass
 
 
 def create_security_middleware() -> Any:

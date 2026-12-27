@@ -12,6 +12,10 @@ from pydantic import BaseModel
 
 from openjarvis.connectors.store import KnowledgeStore
 from openjarvis.core.config import DEFAULT_CONFIG_DIR
+from openjarvis.server.middleware import (
+    MAX_INGEST_REQUEST_BYTES,
+    MAX_UPLOAD_FILE_BYTES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +164,7 @@ async def ingest_files(
     """Ingest uploaded files into the knowledge store."""
     store = _get_store()
     total_chunks = 0
+    total_bytes = 0
 
     for upload in files:
         filename = upload.filename or "untitled"
@@ -174,7 +179,21 @@ async def ingest_files(
                 detail=(f"Unsupported file type: {ext}. Allowed: {allowed}"),
             )
 
-        data = await upload.read()
+        data = await upload.read(MAX_UPLOAD_FILE_BYTES + 1)
+        if len(data) > MAX_UPLOAD_FILE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"File exceeds the {MAX_UPLOAD_FILE_BYTES}-byte limit",
+            )
+        total_bytes += len(data)
+        if total_bytes > MAX_INGEST_REQUEST_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=(
+                    "Combined files exceed the "
+                    f"{MAX_INGEST_REQUEST_BYTES}-byte request limit"
+                ),
+            )
 
         # Parse content based on extension
         if ext in (".txt", ".md", ".csv"):

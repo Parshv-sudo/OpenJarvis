@@ -32,7 +32,7 @@ jarvis serve --host 0.0.0.0 --port 8000 --engine ollama --model qwen3:8b --agent
 
 | Option               | Description                                                                  | Default           |
 |----------------------|------------------------------------------------------------------------------|--------------------|
-| `--host`             | Network address to bind to                                                   | From config (`0.0.0.0`) |
+| `--host`             | Network address to bind to                                                   | From config (`127.0.0.1`) |
 | `--port`             | Port number to listen on                                                     | From config (`8000`)    |
 | `-e` / `--engine`    | Inference engine backend (`ollama`, `vllm`, `llamacpp`, `sglang`)            | Auto-detected      |
 | `-m` / `--model`     | Default model for completions                                                | First available     |
@@ -50,6 +50,17 @@ Starting OpenJarvis API server
 
 !!! warning "Server dependency check"
     If the `[server]` extra is not installed, `jarvis serve` exits with a clear error message explaining how to install the required dependencies.
+
+### Request protections and ingestion limits
+
+The server binds to `127.0.0.1` by default. Non-loopback binds require an
+`OPENJARVIS_API_KEY`; do not expose the server without one. For browser
+mutations to `/v1` or `/api`, the request origin must be same-origin or listed
+in the configured CORS origins. Non-browser clients that omit `Origin` remain
+supported.
+
+Knowledge ingestion requests are limited to 50 MiB, and each uploaded file is
+limited to 25 MiB. The request limit also applies to pasted text.
 
 ## Endpoints
 
@@ -457,7 +468,7 @@ The `[server]` section of `~/.openjarvis/config.toml` controls default server be
 
 ```toml
 [server]
-host = "0.0.0.0"
+host = "127.0.0.1"
 port = 8000
 agent = "orchestrator"
 model = ""
@@ -466,7 +477,7 @@ workers = 1
 
 | Key       | Type      | Default         | Description                                                                |
 |-----------|-----------|-----------------|----------------------------------------------------------------------------|
-| `host`    | `string`  | `"0.0.0.0"`    | Network address to bind to. Use `"127.0.0.1"` for localhost-only access.   |
+| `host`    | `string`  | `"127.0.0.1"` | Network address to bind to. Configure `OPENJARVIS_API_KEY` before using a non-loopback address. |
 | `port`    | `integer` | `8000`          | Port number.                                                               |
 | `agent`   | `string`  | `"orchestrator"`| Default agent for non-streaming requests. Set to `""` for direct engine mode. |
 | `model`   | `string`  | `""`            | Default model name. When empty, falls back to `[intelligence] default_model` or the first model discovered on the engine. |

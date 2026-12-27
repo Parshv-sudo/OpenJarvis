@@ -391,7 +391,14 @@ def create_app(
 
     app.add_middleware(TimezoneMiddleware)
 
+    from openjarvis.server.middleware import RequestBodyLimitMiddleware
+
+    app.add_middleware(RequestBodyLimitMiddleware)
+
     # API key authentication middleware
+    from openjarvis.server.auth_middleware import OriginCheckMiddleware
+
+    app.add_middleware(OriginCheckMiddleware, allowed_origins=_origins)
     if api_key:
         try:
             from openjarvis.server.auth_middleware import AuthMiddleware
