@@ -23,7 +23,6 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from openjarvis.browser_hub.playbook import detect_manual_gate
 from openjarvis.browser_hub.profiles import ProfileManager, validate_profile_name
 from openjarvis.security.local_vault import LocalVault
 
@@ -47,11 +46,18 @@ _OTP_SELECTORS = (
     'input[name*="totp" i]',
     'input[name*="otp" i]',
     'input[name*="2fa" i]',
+    'input[name*="mfa" i]',
     'input[id*="totp" i]',
     'input[id*="otp" i]',
     'input[placeholder*="otp" i]',
     'input[placeholder*="totp" i]',
-    'input[placeholder*="code" i]',
+    'input[placeholder*="2fa" i]',
+    'input[placeholder*="authenticator" i]',
+    'input[placeholder*="verification code" i]',
+)
+_VISIBLE_OTP_TEXT_RE = re.compile(
+    r"\b(enter\s+(?:the\s+)?(?:otp|totp|verification\s+code|authenticator\s+code)|two[- ]?factor\s+authentication|google\s+authenticator)\b",
+    re.I,
 )
 _OTP_CODE_RE = re.compile(r"^\d{4,10}$")
 
@@ -269,10 +275,19 @@ class BrowserLoginManager:
                 except Exception:
                     pass
 
-            # Check whether a TOTP/OTP field appeared after hitting Enter.
+            # Check whether a REAL visible TOTP/OTP field appeared after hitting Enter.
+            # Never scan raw page.content() HTML — JS bundles and hidden templates
+            # frequently contain words like "otp"/"2fa" and cause false positives on
+            # password-only portals (such as learner.vierp.in).
             otp_input = _find_visible(page, _OTP_SELECTORS)
-            gate_msg = detect_manual_gate(page.content() or "")
-            if otp_input is not None or (gate_msg and "OTP" in gate_msg):
+            still_on_password = _find_visible(page, _PASS_SELECTORS) is not None
+            visible_text = ""
+            if otp_input is None and not still_on_password:
+                try:
+                    visible_text = str(page.locator("body").inner_text(timeout=3000) or "")
+                except Exception:
+                    visible_text = ""
+            if otp_input is not None or (not still_on_password and _VISIBLE_OTP_TEXT_RE.search(visible_text)):
                 session.status = "totp_required"
                 session.message = "Please enter your TOTP code."
                 got = session._totp_event.wait(timeout=self._totp_timeout_sec)
