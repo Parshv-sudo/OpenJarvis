@@ -153,6 +153,9 @@ class NativeReActAgent(ToolUsingAgent):
         capability_policy: Optional[Any] = None,
         agent_id: Optional[str] = None,
         rate_limiter: Optional[Any] = None,
+        approval_gate: Optional[Any] = None,
+        task_id: str = "",
+        before_tool_call: Optional[Any] = None,
     ) -> None:
         super().__init__(
             engine,
@@ -168,6 +171,9 @@ class NativeReActAgent(ToolUsingAgent):
             capability_policy=capability_policy,
             agent_id=agent_id,
             rate_limiter=rate_limiter,
+            approval_gate=approval_gate,
+            task_id=task_id,
+            before_tool_call=before_tool_call,
         )
 
     def _parse_response(self, text: str) -> dict:
@@ -331,29 +337,32 @@ class NativeReActAgent(ToolUsingAgent):
                 name=parsed["action"],
                 arguments=parsed["action_input"] or "{}",
             )
-
-            # Loop guard check before execution
-            if self._loop_guard:
-                verdict = self._loop_guard.check_call(
-                    tool_call.name,
-                    tool_call.arguments,
+            tool_results = self._execute_governed_calls([tool_call])
+            tool_result = (
+                tool_results[0]
+                if tool_results
+                else ToolResult(
+                    tool_name=tool_call.name,
+                    content="Tool execution was blocked.",
+                    success=False,
+                    metadata={"denied": True, "denial_type": "blocked"},
                 )
-                if verdict.blocked:
-                    tool_result = ToolResult(
-                        tool_name=tool_call.name,
-                        content=f"Loop guard: {verdict.reason}",
-                        success=False,
-                    )
-                    all_tool_results.append(tool_result)
-                    observation = f"Observation: {tool_result.content}"
-                    messages.append(Message(role=Role.USER, content=observation))
-                    continue
-
-            tool_result = self._executor.execute(tool_call)
+            )
             all_tool_results.append(tool_result)
 
             observation = f"Observation: {tool_result.content}"
             messages.append(Message(role=Role.USER, content=observation))
+            if (
+                tool_result.metadata.get("denied") is True
+                or tool_result.metadata.get("authorization_failure") is True
+            ):
+                self._emit_turn_end(turns=turns)
+                return AgentResult(
+                    content="Execution stopped because the tool invocation was denied.",
+                    tool_results=all_tool_results,
+                    turns=turns,
+                    metadata={"security_denied": True, **total_usage},
+                )
 
         # Max turns exceeded
         msg_dicts = [_message_to_dict(m) for m in messages]

@@ -18,6 +18,9 @@ No LLM tool is allowed to record approvals or grant permanent permissions.
 from __future__ import annotations
 
 import threading
+import json
+import hashlib
+import queue
 from dataclasses import dataclass, field
 from enum import IntEnum
 from typing import Any, Callable, Mapping
@@ -52,6 +55,8 @@ class ApprovalDecision(str):
     DENIED = "denied"
     STEPUP_FAILED = "stepup_failed"
     NO_CALLBACK = "no_callback"
+    CANCELLED = "cancelled"
+    TIMEOUT = "timeout"
 
 
 def scrub_details(obj: Any) -> Any:
@@ -83,6 +88,29 @@ class ApprovalRequest:
     details: dict[str, Any] = field(default_factory=dict)
     initiator: str = "agent"
     require_fresh_totp: bool = False
+    # Exact invocation binding fields.  Canonical/normalized values prevent
+    # a Tier-2 approval for one tool, actor, capability, or argument set from
+    # being reused for another invocation.
+    canonical_tool_name: str = ""
+    normalized_arguments: str = ""
+    actor_id: str = ""
+    capability: str = ""
+    execution_context: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def fingerprint(self) -> str:
+        payload = {
+            "tool": self.canonical_tool_name or self.action,
+            "arguments": self.normalized_arguments,
+            "actor": self.actor_id or self.initiator,
+            "capability": self.capability,
+            "execution_context": dict(self.execution_context or {}),
+            "task": self.task_id,
+        }
+        encoded = json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
 
     def format_prompt(self) -> str:
         safe = scrub_details(self.details)
@@ -177,15 +205,30 @@ class ApprovalGate:
         confirm_fn: Callable[[ApprovalRequest], bool] | None = None,
         stepup_provider: AuthProvider | None = None,
         tool_tiers: Mapping[str, ApprovalTier] | None = None,
+        confirmation_timeout_seconds: float = 30.0,
+        timeout_seconds: float | None = None,
     ) -> None:
         self._confirm_fn = confirm_fn
         self._stepup_provider = stepup_provider
         self._tool_tiers = dict(DEFAULT_TOOL_TIERS)
         if tool_tiers:
             self._tool_tiers.update(tool_tiers)
+        configured_timeout = (
+            timeout_seconds
+            if timeout_seconds is not None
+            else confirmation_timeout_seconds
+        )
+        if (
+            isinstance(configured_timeout, bool)
+            or not isinstance(configured_timeout, (int, float))
+            or configured_timeout <= 0
+        ):
+            raise ValueError("confirmation timeout must be positive")
+        self._confirmation_timeout_seconds = float(configured_timeout)
         self._lock = threading.RLock()
         # In-memory ONLY: task_id -> set of (action, target) scopes.
         self._task_approvals: dict[str, set[tuple[str, str]]] = {}
+        self._task_fingerprints: dict[str, set[str]] = {}
 
     def set_stepup_provider(self, provider: AuthProvider | None) -> None:
         with self._lock:
@@ -196,21 +239,50 @@ class ApprovalGate:
             return ApprovalTier.RISKY
         return self._tool_tiers.get(tool_name, ApprovalTier.RISKY)
 
-    def approve_task_scope(self, task_id: str, action: str, target: str = "*") -> None:
+    def approve_task_scope(
+        self,
+        task_id: str,
+        action: str,
+        target: str = "*",
+        *,
+        canonical_tool_name: str = "",
+        normalized_arguments: str = "",
+        actor_id: str = "",
+        capability: str = "",
+        execution_context: dict[str, Any] | None = None,
+    ) -> None:
         """Grant an in-memory Tier-2 approval scoped strictly to *task_id*."""
         if not task_id:
             raise ValueError("task_id is required for task-scoped approvals.")
         with self._lock:
             self._task_approvals.setdefault(task_id, set()).add((action, target))
+            if canonical_tool_name:
+                binding = ApprovalRequest(
+                    task_id=task_id,
+                    action=action,
+                    tier=ApprovalTier.TASK_SCOPED,
+                    target=target,
+                    summary="",
+                    canonical_tool_name=canonical_tool_name,
+                    normalized_arguments=normalized_arguments,
+                    actor_id=actor_id,
+                    capability=capability,
+                    execution_context=dict(execution_context or {}),
+                )
+                self._task_fingerprints.setdefault(task_id, set()).add(
+                    binding.fingerprint
+                )
 
     def end_task(self, task_id: str) -> None:
         """Wipe all Tier-2 approvals associated with *task_id*."""
         with self._lock:
             self._task_approvals.pop(task_id, None)
+            self._task_fingerprints.pop(task_id, None)
 
     def clear_all_tasks(self) -> None:
         with self._lock:
             self._task_approvals.clear()
+            self._task_fingerprints.clear()
 
     def _has_task_scope(self, task_id: str, action: str, target: str) -> bool:
         with self._lock:
@@ -230,6 +302,25 @@ class ApprovalGate:
             return ApprovalOutcome(True, ApprovalDecision.APPROVED, req.tier)
 
         if req.tier == ApprovalTier.TASK_SCOPED:
+            if req.task_id:
+                with self._lock:
+                    exact = self._task_fingerprints.get(req.task_id, set())
+                if req.canonical_tool_name and req.fingerprint in exact:
+                    return ApprovalOutcome(
+                        True,
+                        ApprovalDecision.APPROVED,
+                        req.tier,
+                        cached_for_task=True,
+                    )
+                # Once an exact binding exists for the task, no legacy broad
+                # scope may authorize a modified or unrelated invocation.
+                if req.canonical_tool_name and exact:
+                    return ApprovalOutcome(
+                        False,
+                        ApprovalDecision.DENIED,
+                        req.tier,
+                        reason="Task-scoped approval is bound to different exact arguments or context.",
+                    )
             if req.task_id and self._has_task_scope(req.task_id, req.action, req.target):
                 return ApprovalOutcome(
                     True,
@@ -259,9 +350,41 @@ class ApprovalGate:
             require_fresh_totp=req.require_fresh_totp or (
                 req.tier == ApprovalTier.RISKY and self._stepup_provider is not None
             ),
+            canonical_tool_name=req.canonical_tool_name or req.action,
+            normalized_arguments=req.normalized_arguments,
+            actor_id=req.actor_id or req.initiator,
+            capability=req.capability,
+            execution_context=dict(req.execution_context or {}),
         )
         try:
-            approved = self._confirm_fn(scrubbed_req)
+            result_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=1)
+
+            def _invoke() -> None:
+                try:
+                    result_queue.put(("result", self._confirm_fn(scrubbed_req)))
+                except BaseException as exc:
+                    result_queue.put(("error", exc))
+
+            worker = threading.Thread(
+                target=_invoke,
+                name="openjarvis-approval-confirm",
+                daemon=True,
+            )
+            worker.start()
+            try:
+                status, value = result_queue.get(
+                    timeout=self._confirmation_timeout_seconds
+                )
+            except queue.Empty:
+                return ApprovalOutcome(
+                    False,
+                    ApprovalDecision.TIMEOUT,
+                    req.tier,
+                    reason="Approval confirmation timed out.",
+                )
+            if status == "error":
+                raise value
+            approved = value
         except Exception as exc:
             return ApprovalOutcome(
                 False,

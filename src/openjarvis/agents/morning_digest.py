@@ -135,7 +135,13 @@ class MorningDigestAgent(ToolUsingAgent):
             name="digest_collect",
             arguments=json.dumps({"sources": sources, "hours_back": 24}),
         )
-        collect_result = self._executor.execute(collect_call)
+        collect_results = self._execute_governed_calls([collect_call])
+        collect_result = collect_results[0] if collect_results else ToolResult(
+            tool_name=collect_call.name,
+            content="Tool execution was blocked.",
+            success=False,
+            metadata={"denied": True, "denial_type": "blocked"},
+        )
         collected_data = collect_result.content
 
         # Step 2: Synthesize narrative via LLM
@@ -209,7 +215,13 @@ class MorningDigestAgent(ToolUsingAgent):
                 }
             ),
         )
-        tts_result = self._executor.execute(tts_call)
+        tts_results = self._execute_governed_calls([tts_call])
+        tts_result = tts_results[0] if tts_results else ToolResult(
+            tool_name=tts_call.name,
+            content="Tool execution was blocked.",
+            success=False,
+            metadata={"denied": True, "denial_type": "blocked"},
+        )
         audio_path = (
             tts_result.metadata.get("audio_path", "") if tts_result.success else ""
         )

@@ -296,7 +296,17 @@ class MonitorOperativeAgent(ToolUsingAgent):
                         name=action,
                         arguments=action_input,
                     )
-                    tool_result = self._executor.execute(tc)
+                    tool_results = self._execute_governed_calls([tc])
+                    tool_result = (
+                        tool_results[0]
+                        if tool_results
+                        else ToolResult(
+                            tool_name=tc.name,
+                            content="Tool execution was blocked.",
+                            success=False,
+                            metadata={"denied": True, "denial_type": "blocked"},
+                        )
+                    )
                     all_tool_results.append(tool_result)
                     observation_content = self._compress_observation(
                         tool_result.content
@@ -317,30 +327,17 @@ class MonitorOperativeAgent(ToolUsingAgent):
             # Execute each native tool call
             tool_calls_to_exec = tool_calls
             for tc in tool_calls_to_exec:
-                # Loop guard check
-                if self._loop_guard:
-                    verdict = self._loop_guard.check_call(
-                        tc.name,
-                        tc.arguments,
+                tool_results = self._execute_governed_calls([tc])
+                tool_result = (
+                    tool_results[0]
+                    if tool_results
+                    else ToolResult(
+                        tool_name=tc.name,
+                        content="Tool execution was blocked.",
+                        success=False,
+                        metadata={"denied": True, "denial_type": "blocked"},
                     )
-                    if verdict.blocked:
-                        tool_result = ToolResult(
-                            tool_name=tc.name,
-                            content=f"Loop guard: {verdict.reason}",
-                            success=False,
-                        )
-                        all_tool_results.append(tool_result)
-                        messages.append(
-                            Message(
-                                role=Role.TOOL,
-                                content=tool_result.content,
-                                tool_call_id=tc.id,
-                                name=tc.name,
-                            )
-                        )
-                        continue
-
-                tool_result = self._executor.execute(tc)
+                )
                 all_tool_results.append(tool_result)
 
                 # Track explicit state storage
