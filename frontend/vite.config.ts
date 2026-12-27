@@ -25,8 +25,8 @@ export default defineConfig({
     VitePWA({
       registerType: 'autoUpdate',
       manifest: {
-        name: 'AURA — Personal AI OS',
-        short_name: 'AURA',
+        name: 'BayMax — Personal AI OS',
+        short_name: 'BayMax',
         description: 'Local-first, voice-first personal AI operating system',
         theme_color: '#080b14',
         background_color: '#080b14',

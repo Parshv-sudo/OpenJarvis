@@ -164,7 +164,7 @@ export function AssistantView() {
             name="assistant-message"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Text input fallback — ask or command AURA..."
+            placeholder="Text input fallback — ask or command BayMax..."
             className="flex-1 rounded-xl bg-slate-950/60 border border-slate-400/15 px-3.5 py-2.5 text-[13px] text-slate-100 placeholder:text-slate-500 outline-none focus:border-sky-400/40"
           />
           <button

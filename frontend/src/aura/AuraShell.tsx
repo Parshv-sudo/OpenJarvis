@@ -348,7 +348,7 @@ export function AuraShell({
             >
               <AuraBrandMark />
               <span className="text-[19px] font-semibold tracking-tight text-slate-50">
-                AURA
+                BayMax
               </span>
             </button>
             <button

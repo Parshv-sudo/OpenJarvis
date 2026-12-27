@@ -1,189 +1,80 @@
-<div align="center">
-  <img alt="OpenJarvis" src="assets/OpenJarvis_Horizontal_Logo.png" width="400">
+# BayMax — Local-First, Voice-First Personal AI Operating System
 
-  <p><i>Personal AI, On Personal Devices.</i></p>
-
-  <p>
-    <a href="https://arxiv.org/abs/2605.17172"><img src="https://img.shields.io/badge/arXiv-2605.17172-b31b1b.svg" alt="arXiv"></a>
-    <a href="https://openjarvis.stanford.edu/"><img src="https://img.shields.io/badge/project-OpenJarvis-blue" alt="Project"></a>
-    <a href="https://open-jarvis.github.io/OpenJarvis/"><img src="https://img.shields.io/badge/docs-mkdocs-blue" alt="Docs"></a>
-    <img src="https://img.shields.io/badge/python-%3E%3D3.11-blue" alt="Python">
-    <img src="https://img.shields.io/badge/license-Apache%202.0-green" alt="License">
-    <a href="https://discord.gg/CMVBmDQ5Fj"><img src="https://img.shields.io/badge/discord-join-7289da?logo=discord&logoColor=white" alt="Discord"></a>
-    <a href="https://x.com/OpenJarvisAI"><img src="https://img.shields.io/badge/X-@OpenJarvisAI-black?logo=x&logoColor=white" alt="X / Twitter"></a>
-  </p>
-</div>
+> **Origin & Attribution:** **BayMax** began as a clone/fork of [OpenJarvis](https://github.com/open-jarvis/OpenJarvis) and has been **heavily modified, stripped down, and re-architected** into a strictly local-first, voice-first personal assistant for **Windows 11**. All cloud LLM paths, telemetry/analytics (PostHog/Supabase), upstream auto-updaters, mining/evals, and Tauri/Rust desktop wrappers were removed or disabled.
 
 ---
 
-<div align="center">
-  <img alt="OpenJarvis demo reel" src="assets/openjarvis_demo_reel.webp" width="75%">
-</div>
+## What BayMax Does
+
+BayMax runs entirely on your own machine with **zero cloud API keys required** and is tuned for a laptop with **6 GB VRAM / 16 GB RAM** (e.g., RTX 4050 + Ryzen 7 7435HS):
+
+### 1. Local AI & Voice-First Interaction
+- **LLM Inference:** Local **Ollama** (`qwen3.5:4b`, pinned at `JARVIS_NUM_CTX=4096`) on GPU (`~4.6 GB` VRAM used, `~1.2 GB` free margin). Cloud fallbacks are disabled.
+- **Speech-to-Text (STT):** Local **CPU `faster-whisper`** (`device="cpu"`, `compute_type="int8"`, **`0 MiB` VRAM**). Audio is transcribed strictly in RAM (`BytesIO`) and never written to disk.
+- **Text-to-Speech (TTS):** Local **CPU Piper neural TTS** (`en_GB-vctk-medium`, speaker **`p304`**, `22050 Hz`, **`0 MiB` VRAM**), with offline OS `SpeechSynthesis` fallback.
+- **Hands-Free Voice Loop:** Local Web Audio API silence detection (`AnalyserNode`) automatically stops and transcribes after a `~1.1s` pause and resumes listening after speaking (with echo guard, mute kill-switch, and interrupt control).
+- **Instant Deterministic Routing:** Common commands (`what time is it`, `what day is it`, `what's due`, `list tasks`, `check attendance`, `daily briefing`) run in `<1 ms` without calling the LLM. Risky intents (`send_email`, `delete_event`, `reschedule_meeting`, `run_shell`) are blocked from voice-only execution.
+
+### 2. Encrypted Local Vault & 3-Tier Approvals
+- **Zero Repo Secrets:** Credentials are stored strictly outside the repo at `%USERPROFILE%\.openjarvis\vault\` (AES-256-GCM wrapped with **Windows DPAPI**).
+- **Windows Hello Default:** Unlocks via a compiled .NET 8 helper (`native/windows_hello/WindowsHelloHelper.exe` calling `IUserConsentVerifierInterop`), with optional pluggable **TOTP** and **scrypt** recovery passphrase.
+- **Fail-Closed 3-Tier Approval Gate:** Sending emails, deleting/rescheduling events, running shell commands, saving/deleting long-term memory, and injecting site credentials always require explicit confirmation.
+
+### 3. Browser Hub & Real Chrome Profiles
+- **Real Chrome Profile Launcher:** Discovers display names from Chrome's `Local State` (never cookies/passwords) and launches any profile directly (`--profile-directory=...`), even while Chrome is already open.
+- **Isolated Persistent Profiles & Playbooks:** Per-account Playwright Chrome profiles (`college`, `personal`, `tpo`) using `channel="chrome"`, domain-pinned zero-exposure vault login, and `select_option` dropdown support.
+- **Non-Blocking Spoken TOTP Handoff:** When a real visible OTP/2FA field appears, BayMax speaks `"Please enter your TOTP code."` aloud while simultaneously opening an auto-focused input modal so you can type immediately even while it is speaking. Codes stay in RAM for one fill and are never logged or saved.
+- **Safe Public Fetch:** SSRF-checked webpage reader returning clean framed text without launching a browser.
+
+### 4. Modern Multi-Screen Desktop UI (1440×900 & Responsive)
+A Voxis-inspired dark `#080B14` interface using bundled offline **Geist Variable** typography (zero Google Fonts CDN calls):
+- **Overview** (prominent glowing voice orb + horizontal cyan-to-violet waveform, quick actions, agenda, insights, contextual right panel)
+- **Assistant**, **Agenda** (Day/Week/Month + Conflict Resolution), **Tasks** (List & Kanban Board, live `tasks.db`), **Projects**, **Inbox** (approval-gated draft replies), **Intelligence** (Observations / Recommendations / Actions), **Memory** (approval-gated), **Activity Log** (SHA-256 hash-chained `audit_events.db`), **Integrations** (including live Browser Hub & Playbooks), and **Settings**.
+- Includes a header toggle between **`Demo Data: ON`** (preview data for unlinked connectors) and **`Live Only`**.
+
+### 5. Lightweight Windows 11 Auto-Start (No Rust/Tauri Required)
+Built under `windows_app/` with the .NET 8 SDK:
+- **`AuraTray.exe`** (`WinExe` system-tray launcher) starts automatically at Windows logon via Task Scheduler (`AURA Local Assistant`), waits for **Ollama** to come online, launches the local **backend + scheduler + compiled UI** (`127.0.0.1:8000`) silently in the background, and opens **BayMax** in a standalone chromeless app window.
 
 ---
 
-> **[Documentation](https://open-jarvis.github.io/OpenJarvis/)**
->
-> **[Project Site](https://openjarvis.stanford.edu/)**
->
-> **[Paper](https://arxiv.org/abs/2605.17172)**
->
-> **[Leaderboard](https://open-jarvis.github.io/OpenJarvis/leaderboard/)**
->
-> **[Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/)**
+## Key Modifications from Upstream OpenJarvis
+- **Removed:** `desktop/`, `frontend/src-tauri/`, `deploy/posthog/`, `analytics/`, `mining/`, `evals/`, `bench/`, cloud LLM engines (`litellm`, `cloud`, `nim`, `apple_fm`, `gemma_cpp`), cloud speech/TTS backends, unused channels/CLI commands, and upstream CI workflows/updaters.
+- **Added:** `security/local_vault/`, `security/approval_gate.py`, `native/windows_hello/`, `audit_log/`, `tasks/`, `memory/selective_memory.py`, `planner/`, `voice/`, `notify/`, `browser_hub/`, `speech/piper_tts.py`, `server/assistant_routes.py`, `frontend/src/aura/`, and `windows_app/`.
+- **Hardened:** Strict local-only CSP headers, `JARVIS_NUM_CTX=4096`, CPU-only `faster-whisper` (`int8`) + CPU-only `piper` (`p304`), and early recovery passphrase validation.
 
-## Why OpenJarvis?
+---
 
-Personal AI agents are exploding in popularity, but nearly all of them still route intelligence through cloud APIs. Your "personal" AI continues to depend on someone else's server. At the same time, our [Intelligence Per Watt](https://www.intelligence-per-watt.ai/) research showed that local language models already handle 88.7% of single-turn chat and reasoning queries, with intelligence efficiency improving 5.3× from 2023 to 2025. The models and hardware are increasingly ready. What has been missing is the software stack to make local-first personal AI practical.
+## Quick Start (Windows 11)
 
-OpenJarvis is that stack. It is a framework for local-first personal AI, built around three core ideas: shared primitives for building on-device agents; evaluations that treat energy, FLOPs, latency, and dollar cost as first-class constraints alongside accuracy; and a learning loop that improves models using local trace data. The goal is simple: make it possible to build personal AI agents that run locally by default, calling the cloud only when truly necessary. OpenJarvis aims to be both a research platform and a production foundation for local AI, in the spirit of PyTorch.
+### One-Time Setup
+```powershell
+# 1. Install Python dependencies
+uv sync --extra voice --extra browser --extra google
 
-## Installation
+# 2. Build the BayMax React frontend into src/openjarvis/server/static/
+Set-Location frontend; npm ci --ignore-scripts; npm run build; Set-Location ..
 
-Pick your platform and run one command. Each installer handles [uv](https://docs.astral.sh/uv/), the Python venv, Ollama, and a starter model — about 3 minutes on broadband.
-
-| Platform | One-liner |
-|---|---|
-| **macOS · Linux · WSL2** | `curl -fsSL https://open-jarvis.github.io/OpenJarvis/install.sh \| bash` |
-| **Native Windows** | `irm https://open-jarvis.github.io/OpenJarvis/install.ps1 \| iex` |
-| **Desktop GUI** | Download `.exe` / `.dmg` / `.deb` / `.rpm` / `.AppImage` from the [latest release](https://github.com/open-jarvis/OpenJarvis/releases/latest) |
-
-See our [Code signing policy](docs/code-signing.md) for Windows signing status,
-release approval, and privacy information.
-
-Then `jarvis` to start. The Rust extension and larger models continue downloading in the background; `jarvis doctor` shows status.
-
-Prefer to read the installer before it runs? See [Review before you run](https://open-jarvis.github.io/OpenJarvis/getting-started/install/#review-before-you-run).
-
-Platform-specific notes (WSL2 setup, native-Windows scheduled-task service, desktop prerequisites, manual / contributor install): see the [installation docs](https://open-jarvis.github.io/OpenJarvis/getting-started/install/).
-
-## Quick Start
-
-```bash
-jarvis                          # start chatting (default: chat-simple)
-jarvis gui                      # start the graphical browser interface
-jarvis init --preset <name> --force  # replace config with a starter preset
+# 3. Build the .NET 8 tray launcher + register Windows logon task + Start Menu shortcut
+powershell -ExecutionPolicy Bypass -File "windows_app\install-aura-startup.ps1"
 ```
 
-`jarvis gui` starts the local API server and frontend, then opens the graphical
-chat interface in your default browser. It requires Node.js 22+ and is
-available from a source checkout; packaged desktop installers are available
-from the [latest release](https://github.com/open-jarvis/OpenJarvis/releases/latest).
-
-> Prefix `jarvis ...` with `uv run`, or `source .venv/bin/activate` first.
-
-| Preset | What it does |
-|---|---|
-| `morning-digest-mac` / `morning-digest-linux` / `morning-digest-minimal` | Spoken daily briefing from email, calendar, health, news |
-| `deep-research` | Multi-hop research across indexed docs with citations |
-| `code-assistant` | Agent with code execution, file I/O, and shell access |
-| `scheduled-monitor` | Stateful agent on a schedule with memory |
-| `chat-simple` | Lightweight conversation, no tools |
-
-Example:
-
-```bash
-jarvis init --preset morning-digest-mac --force
-jarvis connect gdrive          # one OAuth covers Gmail / Calendar / Tasks
-jarvis digest --fresh          # generate and play your first briefing
+### Vault Initialization (run privately in your own terminal)
+```powershell
+.\.venv\Scripts\jarvis.exe vault test-hello
+.\.venv\Scripts\jarvis.exe vault init --with-recovery
+.\.venv\Scripts\jarvis.exe vault add-site --site-id college_portal --label "College Portal" --domain learner.vierp.in
 ```
 
-Per-preset deep dives: [morning digest](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) · [deep research](https://open-jarvis.github.io/OpenJarvis/user-guide/deep-research/) · [code assistant](https://open-jarvis.github.io/OpenJarvis/user-guide/code-assistant/) · [scheduled monitor](https://open-jarvis.github.io/OpenJarvis/user-guide/scheduled-monitor/) · [chat simple](https://open-jarvis.github.io/OpenJarvis/user-guide/chat-simple/) · or the full [quickstart guide](https://open-jarvis.github.io/OpenJarvis/getting-started/quickstart/).
+### Every Time You Update Code
+- **UI changes (`frontend/`):** `Set-Location frontend; npm run build; Set-Location ..` then `Ctrl + Shift + R`.
+- **Backend changes (`src/openjarvis/`):** Right-click the tray icon → **Restart Backend**.
+- **Tray changes (`windows_app/tray/`):** Re-run `windows_app\install-aura-startup.ps1`.
+- **Disable auto-start:** `powershell -ExecutionPolicy Bypass -File "windows_app\uninstall-aura-startup.ps1"`.
 
-### Skills
+---
 
-Skills teach agents how to better use tools and improve their reasoning. Every skill is a tool — agents discover them from a catalog and invoke them on demand.
-
-```bash
-# Install skills from public sources
-jarvis skill install hermes:arxiv
-jarvis skill sync hermes --category research
-
-# Use skills with any agent
-jarvis ask "Use the code-explainer skill to explain this Python code: for i in range(5): print(i*2)"
-
-# Optimize skills from your trace history
-jarvis optimize skills --policy dspy
-
-# Benchmark the impact
-jarvis bench skills --max-samples 5 --seeds 42
-```
-
-Import from [Hermes Agent](https://github.com/NousResearch/hermes-agent) (~150 skills), [OpenClaw](https://github.com/openclaw/skills) (~13,700 community skills), or any GitHub repo. Skills follow the [agentskills.io](https://agentskills.io/specification) open standard.
-
-See the [Skills User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/skills/) and [Skills Tutorial](https://open-jarvis.github.io/OpenJarvis/tutorials/skills-workflow/) for details.
-
-### Built-in Agents
-
-OpenJarvis ships with eight built-in agents across three execution modes (on-demand, scheduled, continuous):
-
-| Agent | Type | What it does |
-|-------|------|-------------|
-| `morning_digest` | Scheduled | Daily briefing from email, calendar, health, news — with TTS audio |
-| `deep_research` | On-demand | Multi-hop research with citations across web and local docs |
-| `monitor_operative` | Continuous | Long-horizon monitoring with memory, compression, and retrieval |
-| `orchestrator` | On-demand | Multi-turn reasoning with automatic tool selection |
-| `native_react` | On-demand | ReAct (Thought-Action-Observation) loop agent |
-| `operative` | Continuous | Persistent autonomous agent with state management |
-| `native_openhands` | On-demand | CodeAct — generates and executes Python code |
-| `simple` | On-demand | Single-turn chat, no tools |
-
-See the [User Guide](https://open-jarvis.github.io/OpenJarvis/user-guide/morning-digest/) and [Tutorials](https://open-jarvis.github.io/OpenJarvis/tutorials/) for detailed setup instructions.
-
-Full documentation — including Docker deployment, cloud engines, development setup, and tutorials — at **[open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)**.
-
-## Community
-
-- **GitHub:** [github.com/open-jarvis/OpenJarvis](https://github.com/open-jarvis/OpenJarvis)
-- **Discord:** [discord.gg/CMVBmDQ5Fj](https://discord.gg/CMVBmDQ5Fj)
-- **X / Twitter:** [@OpenJarvisAI](https://x.com/OpenJarvisAI)
-- **Docs:** [open-jarvis.github.io/OpenJarvis](https://open-jarvis.github.io/OpenJarvis/)
-
-## Contributing
-
-We welcome contributions! See the [Contributing Guide](CONTRIBUTING.md) for incentives, contribution types, and the PR process.
-
-Quick start for contributors:
-
-```bash
-git clone https://github.com/open-jarvis/OpenJarvis.git
-cd OpenJarvis
-uv sync --extra dev
-uv run pre-commit install
-uv run pytest tests/ -v
-```
-
-Browse the [Roadmap](https://open-jarvis.github.io/OpenJarvis/development/roadmap/) for areas where help is needed. Comment **"take"** on any issue to get auto-assigned.
-
-## About
-
-OpenJarvis is part of [Intelligence Per Watt](https://www.intelligence-per-watt.ai/), a research initiative studying the intelligence efficiency of AI systems. The project is developed at [Hazy Research](https://hazyresearch.stanford.edu/) and the [Scaling Intelligence Lab](https://scalingintelligence.stanford.edu/) at [Stanford SAIL](https://ai.stanford.edu/).
-
-## Sponsors
-
-<p>
-  <a href="https://www.laude.org/">Laude Institute</a> &bull;
-  <a href="https://datascience.stanford.edu/marlowe">Stanford Marlowe</a> &bull;
-  <a href="https://cloud.google.com/">Google Cloud Platform</a> &bull;
-  <a href="https://lambda.ai/">Lambda Labs</a> &bull;
-  <a href="https://ollama.com/">Ollama</a> &bull;
-  <a href="https://research.ibm.com/">IBM Research</a> &bull;
-  <a href="https://hai.stanford.edu/">Stanford HAI</a>
-</p>
-
-## Citation
-```bibtex
-@misc{saadfalcon2026openjarvispersonalaipersonal,
-      title={OpenJarvis: Personal AI, On Personal Devices}, 
-      author={Jon Saad-Falcon and Avanika Narayan and Robby Manihani and Tanvir Bhathal and Herumb Shandilya and Hakki Orhun Akengin and Gabriel Bo and Andrew Park and Matthew Hart and Caia Costello and Chuan Li and Christopher Ré and Azalia Mirhoseini},
-      year={2026},
-      eprint={2605.17172},
-      archivePrefix={arXiv},
-      primaryClass={cs.LG},
-      url={https://arxiv.org/abs/2605.17172}, 
-}
-```
-
-## License
-
-[Apache 2.0](LICENSE)
+## Privacy & License
+- Runtime data, vault files, models, and logs live outside the repo under `%USERPROFILE%\.openjarvis\`.
+- Never commit `.env`, `vault.enc`, `vault.key.dpapi`, OAuth JSON files, or plaintext password files.
+- See [LICENSE](LICENSE) for license details.

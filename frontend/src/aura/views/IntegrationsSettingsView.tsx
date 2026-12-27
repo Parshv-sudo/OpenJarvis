@@ -450,7 +450,7 @@ export function IntegrationsView() {
                     Please enter your TOTP code
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    You can type immediately — even while AURA is still speaking.
+                    You can type immediately — even while BayMax is still speaking.
                   </p>
                 </div>
                 <button

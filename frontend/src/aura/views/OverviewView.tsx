@@ -129,7 +129,7 @@ export function OverviewView({ onNavigate }: { onNavigate: (v: AuraView) => void
             name="aura-command"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Ask AURA, run a command, or type a task..."
+            placeholder="Ask BayMax, run a command, or type a task..."
             className="flex-1 bg-transparent text-[13.5px] text-slate-100 placeholder:text-slate-500 outline-none px-1"
           />
           <button
