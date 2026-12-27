@@ -32,6 +32,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str], bool]] = [
     ("check_tpo", re.compile(r"\b(check|show|any new)\s+(?:my\s+)?tpo\b|\bplacement drives?\b", re.I), False),
     ("check_volp", re.compile(r"\b(check|show)\s+(?:my\s+)?volp\b", re.I), False),
     ("status", re.compile(r"\b(assistant status|system status|status)\b", re.I), False),
+    ("current_time", re.compile(r"\b(what(?:'s| is) the time|what time is it|current time|tell me the time)\b", re.I), False),
+    ("current_date", re.compile(r"\b(what(?:'s| is) (?:the )?(?:date|day)|what day is it|today'?s date)\b", re.I), False),
     ("complete_task", re.compile(r"^\s*(?:mark|complete|finish)\s+(?P<target>.+?)(?:\s+(?:as\s+)?done)?\s*$", re.I), False),
     ("snooze_reminder", re.compile(r"^\s*snooze\s+(?P<target>.+?)\s+(?:for\s+)?(?P<minutes>\d+)\s*(?:m|min|mins|minutes?)\s*$", re.I), False),
     # Risky voice intents are ALWAYS routed to explicit desktop/phone confirmation.

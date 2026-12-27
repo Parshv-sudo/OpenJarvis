@@ -250,13 +250,15 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       const synth = window.speechSynthesis;
       synth.cancel();
       const utter = new SpeechSynthesisUtterance(clean);
-      // Prefer an on-device OS voice so speech stays 100% local/offline.
+      // Prefer the cleanest on-device English OS voice (100% offline/local).
       const voices = synth.getVoices();
-      const localEn =
-        voices.find((v) => v.localService && v.lang.toLowerCase().startsWith('en')) ??
+      const localEnVoices = voices.filter((v) => v.localService && v.lang.toLowerCase().startsWith('en'));
+      const preferred =
+        localEnVoices.find((v) => /natural|neural|aria|jenny|sonia|ryan|mark/i.test(v.name)) ??
+        localEnVoices[0] ??
         voices.find((v) => v.localService);
-      if (localEn) utter.voice = localEn;
-      utter.rate = 1.03;
+      if (preferred) utter.voice = preferred;
+      utter.rate = 0.98;
       utter.pitch = 1.0;
       utter.onstart = () => setVoiceState('speaking');
       utter.onend = () => setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
@@ -516,7 +518,17 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
               signal: AbortSignal.timeout(120_000),
               body: JSON.stringify({
                 model: modelName,
-                messages: [{ role: 'user', content: text }],
+                messages: [
+                  {
+                    role: 'system',
+                    content:
+                      'You are AURA, a calm, warm, sharp personal assistant speaking aloud to Parshv. ' +
+                      'Reply in 1 to 2 natural, conversational sentences unless asked for detail. ' +
+                      'Sound human and concise — never robotic or formal. Never recite timezone offsets ' +
+                      'like UTC+5:30, markdown formatting, or boilerplate unless explicitly asked.',
+                  },
+                  { role: 'user', content: text },
+                ],
                 stream: false,
               }),
             });

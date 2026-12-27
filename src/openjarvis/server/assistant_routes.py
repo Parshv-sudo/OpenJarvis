@@ -157,6 +157,14 @@ async def voice_route(body: VoiceRouteBody) -> dict[str, Any]:
                 msg = "Daily briefing refreshed · No LLM needed"
         finally:
             tstore.close()
+    elif intent.intent == "current_time":
+        now_local = datetime.now().astimezone()
+        hour_12 = now_local.strftime("%I").lstrip("0") or "12"
+        msg = f"It's {hour_12}:{now_local.strftime('%M %p')}."
+    elif intent.intent == "current_date":
+        now_local = datetime.now().astimezone()
+        day_num = str(now_local.day)
+        msg = f"It's {now_local.strftime('%A')}, {now_local.strftime('%B')} {day_num}."
     elif intent.intent == "check_attendance":
         sem = intent.args.get("semester")
         msg = (
