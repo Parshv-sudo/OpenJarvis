@@ -270,13 +270,19 @@ internal static class Program
 
         private async Task BootstrapAsync(bool openWindowOnReady)
         {
-            EnsureOllamaRunning();
+            UpdateStatusText("Status: Waiting for Ollama...");
+            bool ollamaUp = await WaitForOllamaAsync(maxSeconds: 60);
+            if (!ollamaUp)
+            {
+                AppendLog("[AuraTray] Warning: Ollama did not respond within 60s; attempting backend start anyway.");
+            }
 
             bool backendUp = await ProbeUrlAsync(_http, $"{ServerBase}/health");
             if (!backendUp)
             {
+                UpdateStatusText("Status: Starting backend...");
                 StartBackend();
-                for (int i = 0; i < 40 && !_shuttingDown; i++)
+                for (int i = 0; i < 90 && !_shuttingDown; i++)
                 {
                     await Task.Delay(500);
                     if (await ProbeUrlAsync(_http, $"{ServerBase}/health"))
@@ -308,6 +314,24 @@ internal static class Program
                     "Check %USERPROFILE%\\.openjarvis\\logs\\backend.log from the tray menu.",
                     ToolTipIcon.Warning);
             }
+        }
+
+        private async Task<bool> WaitForOllamaAsync(int maxSeconds)
+        {
+            if (await ProbeUrlAsync(_http, $"{OllamaBase}/api/tags"))
+                return true;
+
+            EnsureOllamaRunning();
+            for (int i = 0; i < maxSeconds && !_shuttingDown; i++)
+            {
+                await Task.Delay(1000);
+                if (await ProbeUrlAsync(_http, $"{OllamaBase}/api/tags"))
+                {
+                    AppendLog($"[AuraTray] Ollama ready after {i + 1}s.");
+                    return true;
+                }
+            }
+            return false;
         }
 
         private void EnsureOllamaRunning()
@@ -405,11 +429,12 @@ internal static class Program
         {
             UpdateStatusText("Status: Restarting backend...");
             StopOwnedBackend();
-            await Task.Delay(600);
+            await WaitForOllamaAsync(maxSeconds: 30);
+            await Task.Delay(400);
             if (!await ProbeUrlAsync(_http, $"{ServerBase}/health"))
             {
                 StartBackend();
-                for (int i = 0; i < 30; i++)
+                for (int i = 0; i < 90; i++)
                 {
                     await Task.Delay(500);
                     if (await ProbeUrlAsync(_http, $"{ServerBase}/health"))
