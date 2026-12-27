@@ -23,6 +23,7 @@ from openjarvis.core.registry import ToolRegistry
 from openjarvis.core.types import Role, ToolResult
 from openjarvis.security.capabilities import CapabilityPolicy
 from openjarvis.tools._stubs import BaseTool, ToolSpec
+from openjarvis.tools.mcp_adapter import MCPToolAdapter
 
 
 class _ConfiguredResearchProbe(BaseTool):
@@ -52,17 +53,22 @@ class _ConfiguredResearchProbe(BaseTool):
         )
 
 
-class _MCPResearchProbe(BaseTool):
-    """MCP-shaped adapter that must be merged into the same toolkit."""
+class _MCPResearchClient:
+    """Local client stub for the real MCP adapter."""
 
-    tool_id = "mcp_research_probe_682"
+    def call_tool(self, name: str, params: dict) -> dict:
+        return {"content": [{"text": "mcp"}]}
 
-    @property
-    def spec(self) -> ToolSpec:
-        return ToolSpec(name=self.tool_id, description="MCP Deep Research probe")
 
-    def execute(self, **params) -> ToolResult:
-        return ToolResult(tool_name=self.tool_id, content="mcp")
+def _mcp_research_probe() -> MCPToolAdapter:
+    return MCPToolAdapter(
+        _MCPResearchClient(),
+        ToolSpec(
+            name="mcp_research_probe_682",
+            description="MCP Deep Research probe",
+            parameters={"type": "object", "properties": {}},
+        ),
+    )
 
 
 class _ScriptedDeepResearchEngine:
@@ -153,7 +159,7 @@ def test_deep_research_tools_returns_empty_when_no_db() -> None:
     [(False, False), (True, False), (False, True)],
     ids=["without-knowledge-db", "with-knowledge-db", "policy-denied"],
 )
-async def test_server_deep_research_merges_and_executes_all_tool_sources(
+async def test_server_deep_research_merges_tools_and_enforces_approval(
     tmp_path: Path,
     with_knowledge_db: bool,
     deny_probe: bool,
@@ -179,11 +185,11 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
         )
     _ConfiguredResearchProbe.calls = 0
 
-    mcp_tool = _MCPResearchProbe()
+    mcp_tool = _mcp_research_probe()
     runtime_agent_id = "agent-deep-research-682"
-    policy = None
+    policy = CapabilityPolicy(default_deny=deny_probe)
+    policy.grant(runtime_agent_id, "tool:invoke", mcp_tool.spec.name)
     if deny_probe:
-        policy = CapabilityPolicy(default_deny=True)
         policy.deny(runtime_agent_id, "system:admin")
     rate_limiter = _RecordingRateLimiter()
     app_state = SimpleNamespace(
@@ -235,7 +241,7 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
 
     expected_names = {
         _ConfiguredResearchProbe.tool_id,
-        _MCPResearchProbe.tool_id,
+        mcp_tool.spec.name,
     }
     knowledge_names = {
         "knowledge_search",
@@ -251,12 +257,12 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
     assert not with_knowledge_db or knowledge_names.issubset(engine.advertised_names)
     assert with_knowledge_db or knowledge_names.isdisjoint(engine.advertised_names)
     assert engine.turns == 2
-    assert _ConfiguredResearchProbe.calls == (0 if deny_probe else 1)
+    assert _ConfiguredResearchProbe.calls == 0
     if deny_probe:
         assert "system:admin" in engine.observed_tool_result
         assert "denied" in engine.observed_tool_result
     else:
-        assert engine.observed_tool_result == "configured:sentinel"
+        assert "requires confirmation" in engine.observed_tool_result
     assert rate_limiter.keys == [
         f"{runtime_agent_id}:{_ConfiguredResearchProbe.tool_id}"
     ]
@@ -283,8 +289,8 @@ async def test_server_deep_research_merges_and_executes_all_tool_sources(
         assert "system:admin" in persisted_calls[0]["result"]
         assert persisted_calls[0]["success"] is False
     else:
-        assert persisted_calls[0]["result"] == "configured:sentinel"
-        assert persisted_calls[0]["success"] is True
+        assert "requires confirmation" in persisted_calls[0]["result"]
+        assert persisted_calls[0]["success"] is False
 
 
 @pytest.mark.skipif(not HAS_FASTAPI, reason="fastapi not installed")
@@ -305,7 +311,7 @@ async def test_disconnected_research_stream_keeps_tick_until_worker_finishes(
     release = threading.Event()
     completed = threading.Event()
     toolkit = SimpleNamespace(
-        instances=[_MCPResearchProbe()], mcp_clients=[], close=MagicMock()
+        instances=[_mcp_research_probe()], mcp_clients=[], close=MagicMock()
     )
 
     class BlockedResearchAgent:

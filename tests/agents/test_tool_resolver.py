@@ -227,6 +227,19 @@ def test_explicit_config_schema_takes_priority_over_tool_advertisement(
             },
         },
     }
+    strict_spec = {
+        "type": "function",
+        "function": {
+            "name": "alpha",
+            "description": "Agent-specific alpha description",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+        },
+    }
 
     resolved = tool_resolver.resolve_agent_tools(
         {"agent_type": "simple", "config": {"tools": [custom_spec]}},
@@ -234,8 +247,8 @@ def test_explicit_config_schema_takes_priority_over_tool_advertisement(
         model="test-model",
     )
 
-    assert resolved.openai_specs == [custom_spec]
-    assert resolved.by_name["alpha"].to_openai_function() == custom_spec
+    assert resolved.openai_specs == [strict_spec]
+    assert resolved.by_name["alpha"].to_openai_function() == strict_spec
 
 
 def test_invalid_tool_advertisement_falls_back_to_tool_spec() -> None:
@@ -257,7 +270,10 @@ def test_invalid_tool_advertisement_falls_back_to_tool_spec() -> None:
             "function": {
                 "name": "alpha",
                 "description": "Alpha test tool",
-                "parameters": {},
+                "parameters": {
+                    "type": "object",
+                    "additionalProperties": False,
+                },
             },
         }
     ]

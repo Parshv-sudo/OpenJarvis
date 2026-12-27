@@ -25,8 +25,10 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from openjarvis.connectors.hybrid_search import HybridSearch, SearchHit
-from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.core.types import Message, Role, ToolCall, ToolResult
 from openjarvis.engine._base import InferenceEngine
+from openjarvis.security.approval_gate import ApprovalGate, ApprovalTier
+from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -451,6 +453,60 @@ class ResearchResult:
     usage: Dict[str, int] = field(default_factory=dict)
 
 
+class _ResearchExecutorTool(BaseTool):
+    """Adapt one fixed research action to the shared ToolExecutor boundary."""
+
+    def __init__(self, agent: ResearchAgent, name: str) -> None:
+        self._agent = agent
+        self.tool_id = name
+        self.ref_offset = 0
+
+    @property
+    def spec(self) -> ToolSpec:
+        raw = SEARCH_TOOL_SPEC if self.tool_id == "search" else CLARIFY_TOOL_SPEC
+        function = raw["function"]
+        return ToolSpec(
+            name=self.tool_id,
+            description=function["description"],
+            parameters=function["parameters"],
+            required_capabilities=[
+                "memory:read" if self.tool_id == "search" else "tool:invoke"
+            ],
+        )
+
+    def execute(self, **params: Any) -> ToolResult:
+        if self.tool_id == "search":
+            self._agent._emit({"type": "search_call", "arguments": params})
+            invocation = self._agent._execute_search(params)
+            content = json.dumps(
+                shape_results_for_model(
+                    invocation.raw_hits,
+                    ref_offset=self.ref_offset,
+                ),
+                ensure_ascii=False,
+            )
+        else:
+            question = str(params.get("question", "") or "")
+            self._agent._emit({"type": "clarify_call", "question": question})
+            invocation = self._agent._execute_clarify(params)
+            self._agent._emit(
+                {"type": "clarify_response", "response": invocation.response}
+            )
+            content = json.dumps(
+                {
+                    "question": invocation.arguments.get("question", ""),
+                    "user_response": invocation.response,
+                },
+                ensure_ascii=False,
+            )
+        return ToolResult(
+            tool_name=self.tool_id,
+            content=content,
+            success=True,
+            metadata={"research_invocation": invocation},
+        )
+
+
 class ResearchAgent:
     """Planner + executor loop over a single hybrid-search tool.
 
@@ -492,6 +548,9 @@ class ResearchAgent:
         clarify_handler: Optional[Callable[[str], str]] = None,
         on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
         available_sources: Optional[List[str]] = None,
+        max_tool_calls_per_turn: int = 8,
+        capability_policy: Any = None,
+        agent_id: str = "research",
     ) -> None:
         self._engine = engine
         self._search = search
@@ -506,6 +565,20 @@ class ResearchAgent:
         # KnowledgeStore on each run() call so the prompt stays accurate
         # even as the user connects new connectors mid-session.
         self._available_sources_override = available_sources
+        self._search_tool = _ResearchExecutorTool(self, "search")
+        self._clarify_tool = _ResearchExecutorTool(self, "clarify")
+        self._tool_executor = ToolExecutor(
+            [self._search_tool, self._clarify_tool],
+            approval_gate=ApprovalGate(
+                tool_tiers={
+                    "search": ApprovalTier.SAFE,
+                    "clarify": ApprovalTier.SAFE,
+                }
+            ),
+            capability_policy=capability_policy,
+            agent_id=agent_id,
+            max_tool_calls_per_turn=max_tool_calls_per_turn,
+        )
 
     def _emit(self, event: Dict[str, Any]) -> None:
         """Fire ``self._on_event`` if set; swallow callback errors."""
@@ -655,10 +728,11 @@ class ResearchAgent:
         for _ in range(self._max_iterations + 1):
             iterations += 1
             tools_arg = (
-                [SEARCH_TOOL_SPEC, CLARIFY_TOOL_SPEC]
+                self._tool_executor.get_openai_tools()
                 if len(invocations) < self._max_iterations
                 else None
             )
+            self._tool_executor.begin_model_turn()
             result = self._engine.generate(
                 messages,
                 model=self._model,
@@ -728,42 +802,7 @@ class ResearchAgent:
             for tc in tool_calls_raw:
                 name = tc.get("name", "")
                 raw_args = tc.get("arguments", "{}") or "{}"
-                try:
-                    args = (
-                        json.loads(raw_args)
-                        if isinstance(raw_args, str)
-                        else dict(raw_args)
-                    )
-                except json.JSONDecodeError:
-                    args = {}
-
-                if name == "search":
-                    # Guard against the planner pre-empting clarify before any
-                    # search has run — silently accept; the rule lives in the
-                    # system prompt as guidance, not enforcement.
-                    self._emit({"type": "search_call", "arguments": args})
-                    inv = self._execute_search(args)
-                    invocations.append(inv)
-                    offset = next_ref - 1
-                    sources_for_search = build_sources_for_client(
-                        inv.raw_hits, ref_offset=offset
-                    )
-                    self._emit(
-                        {
-                            "type": "search_result",
-                            "num_hits": inv.num_results,
-                            "top_titles": inv.top_titles,
-                            "sources": sources_for_search,
-                        }
-                    )
-                    for src in sources_for_search:
-                        ref_to_source[int(src["ref"])] = src
-                    next_ref += len(sources_for_search)
-                    tool_output = json.dumps(
-                        shape_results_for_model(inv.raw_hits, ref_offset=offset),
-                        ensure_ascii=False,
-                    )
-                elif name == "clarify":
+                if name == "clarify":
                     # Enforce the "search first" rule at runtime so we don't
                     # surprise the user with a clarification before showing any
                     # work. If the planner jumps to clarify with no searches
@@ -779,33 +818,60 @@ class ResearchAgent:
                                 )
                             }
                         )
-                    else:
-                        self._emit(
-                            {
-                                "type": "clarify_call",
-                                "question": str(args.get("question", "")),
-                            }
-                        )
-                        inv = self._execute_clarify(args)
-                        invocations.append(inv)
-                        self._emit(
-                            {"type": "clarify_response", "response": inv.response}
-                        )
-                        tool_output = json.dumps(
-                            {
-                                "question": inv.arguments.get("question", ""),
-                                "user_response": inv.response,
-                            }
-                        )
-                else:
-                    tool_output = json.dumps(
-                        {
-                            "error": (
-                                f"unknown tool {name!r}; available tools are "
-                                "'search' and 'clarify'"
+                        messages.append(
+                            Message(
+                                role=Role.TOOL,
+                                content=tool_output,
+                                tool_call_id=tc.get("id", ""),
+                                name=name,
                             )
-                        }
+                        )
+                        continue
+
+                if len(invocations) >= self._max_iterations:
+                    tool_output = json.dumps(
+                        {"error": "Research tool-call budget exhausted."}
                     )
+                else:
+                    if name == "search":
+                        self._search_tool.ref_offset = next_ref - 1
+                    arguments = (
+                        raw_args
+                        if isinstance(raw_args, str)
+                        else json.dumps(raw_args)
+                    )
+                    tool_result = self._tool_executor.execute(
+                        ToolCall(
+                            id=tc.get("id", ""),
+                            name=name,
+                            arguments=arguments,
+                        )
+                    )
+                    if not tool_result.success:
+                        tool_output = json.dumps(
+                            {"error": tool_result.content},
+                            ensure_ascii=False,
+                        )
+                    else:
+                        inv = tool_result.metadata["research_invocation"]
+                        invocations.append(inv)
+                        if name == "search":
+                            offset = next_ref - 1
+                            sources_for_search = build_sources_for_client(
+                                inv.raw_hits, ref_offset=offset
+                            )
+                            self._emit(
+                                {
+                                    "type": "search_result",
+                                    "num_hits": inv.num_results,
+                                    "top_titles": inv.top_titles,
+                                    "sources": sources_for_search,
+                                }
+                            )
+                            for src in sources_for_search:
+                                ref_to_source[int(src["ref"])] = src
+                            next_ref += len(sources_for_search)
+                        tool_output = tool_result.content
 
                 messages.append(
                     Message(

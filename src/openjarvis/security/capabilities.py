@@ -138,6 +138,27 @@ class CapabilityPolicy:
             return self._rust_impl.check(agent_id, capability, resource)
         return self._check_python(agent_id, capability, resource)
 
+    def has_explicit_grant(
+        self, agent_id: str, capability: str, resource: str = ""
+    ) -> bool:
+        """Return whether a matching grant exists, independent of default policy."""
+        if agent_id not in self._policies and self._DEFAULT_AGENT in self._policies:
+            agent_id = self._DEFAULT_AGENT
+        policy = self._policies.get(agent_id)
+        if policy is None or any(
+            _glob_match(denied, capability) for denied in policy.deny
+        ):
+            return False
+        return any(
+            _glob_match(grant.capability, capability)
+            and (
+                not resource
+                or grant.pattern == "*"
+                or _glob_match(grant.pattern, resource)
+            )
+            for grant in policy.grants
+        )
+
     def _check_python(self, agent_id: str, capability: str, resource: str = "") -> bool:
         """Enforce the same grants and denials when the extension is unavailable."""
         policy = self._policies.get(agent_id)

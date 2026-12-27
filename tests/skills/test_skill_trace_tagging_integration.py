@@ -42,13 +42,19 @@ class TestSkillTraceTaggingEndToEnd:
             name="research-skill",
             description="x",
             markdown_content="Just instructions.",
+            required_capabilities=["tool:invoke"],
             metadata={"openjarvis": {"source": "hermes"}},
         )
         skill_executor = SkillExecutor(ToolExecutor([], bus=bus))
         skill_tool = SkillTool(manifest, skill_executor)
 
         # Build a ToolExecutor that knows about the SkillTool, with the bus
-        tool_executor = ToolExecutor([skill_tool], bus=bus)
+        tool_executor = ToolExecutor(
+            [skill_tool],
+            bus=bus,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         # Invoke through the executor (this is what the agent would do)
         tool_executor.execute(
             ToolCall(id="t1", name="skill_research-skill", arguments="{}")
@@ -70,11 +76,17 @@ class TestSkillTraceTaggingEndToEnd:
             name="my-skill",
             description="x",
             markdown_content="Body",
+            required_capabilities=["tool:invoke"],
             metadata={"openjarvis": {"source": "openclaw"}},
         )
         skill_executor = SkillExecutor(ToolExecutor([], bus=bus))
         skill_tool = SkillTool(manifest, skill_executor)
-        tool_executor = ToolExecutor([skill_tool], bus=bus)
+        tool_executor = ToolExecutor(
+            [skill_tool],
+            bus=bus,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
 
         # Stub agent that just calls the skill once
         class _StubAgent:
@@ -126,7 +138,11 @@ class _TaintingTool(BaseTool):
 
     @property
     def spec(self):
-        return ToolSpec(name="tainting", description="emit tainted output")
+        return ToolSpec(
+            name="tainting",
+            description="emit tainted output",
+            required_capabilities=["tool:invoke"],
+        )
 
     def execute(self, **params):
         return ToolResult(
@@ -158,7 +174,12 @@ class TestEventMetadataIsJsonSafe:
 
         bus.subscribe(EventType.TOOL_CALL_END, _on_tool_end)
 
-        tool_executor = ToolExecutor([_TaintingTool()], bus=bus)
+        tool_executor = ToolExecutor(
+            [_TaintingTool()],
+            bus=bus,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         tool_executor.execute(ToolCall(id="t1", name="tainting", arguments="{}"))
 
         # The published metadata must be JSON serializable end-to-end
@@ -195,12 +216,18 @@ class TestEventMetadataIsJsonSafe:
             name="my-skill",
             description="x",
             markdown_content="Body",
+            required_capabilities=["tool:invoke"],
             metadata={"openjarvis": {"source": "hermes"}},
         )
         skill_executor = SkillExecutor(ToolExecutor([], bus=bus))
         skill_tool = SkillTool(manifest, skill_executor)
 
-        tool_executor = ToolExecutor([skill_tool], bus=bus)
+        tool_executor = ToolExecutor(
+            [skill_tool],
+            bus=bus,
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
         tool_executor.execute(ToolCall(id="t1", name="skill_my-skill", arguments="{}"))
 
         # Skill keys must survive the filter

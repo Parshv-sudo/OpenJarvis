@@ -14,7 +14,15 @@ class EchoTool(BaseTool):
 
     @property
     def spec(self):
-        return ToolSpec(name="echo", description="Echo input")
+        return ToolSpec(
+            name="echo",
+            description="Echo input",
+            parameters={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+            },
+            required_capabilities=["tool:invoke"],
+        )
 
     def execute(self, **params):
         return ToolResult(
@@ -24,7 +32,11 @@ class EchoTool(BaseTool):
 
 def _make_executor(*extra_tools):
     tools = [EchoTool(), *extra_tools]
-    tool_executor = ToolExecutor(tools)
+    tool_executor = ToolExecutor(
+        tools,
+        interactive=True,
+        confirm_callback=lambda _prompt: True,
+    )
     return SkillExecutor(tool_executor)
 
 

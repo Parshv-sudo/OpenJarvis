@@ -8,8 +8,12 @@ import pytest
 
 from openjarvis.core.events import EventBus, EventType
 from openjarvis.core.types import ToolCall, ToolResult
+from openjarvis.security.approval_gate import ApprovalGate, ApprovalTier
 from openjarvis.security.audit import AuditLogger
-from openjarvis.security.capabilities import DEFAULT_TOOL_CAPABILITIES
+from openjarvis.security.capabilities import (
+    DEFAULT_TOOL_CAPABILITIES,
+    CapabilityPolicy,
+)
 from openjarvis.security.types import ThreatLevel
 from openjarvis.tools._stubs import BaseTool, ToolExecutor, ToolSpec
 from openjarvis.tools.code_interpreter import CodeInterpreterTool
@@ -24,6 +28,9 @@ class _EchoTool(BaseTool):
 
     tool_id = "echo"
 
+    def __init__(self) -> None:
+        self.calls = 0
+
     @property
     def spec(self) -> ToolSpec:
         return ToolSpec(
@@ -35,9 +42,11 @@ class _EchoTool(BaseTool):
                 "required": ["text"],
             },
             category="testing",
+            required_capabilities=["test:echo"],
         )
 
     def execute(self, **params) -> ToolResult:
+        self.calls += 1
         return ToolResult(
             tool_name="echo",
             content=params.get("text", ""),
@@ -52,7 +61,11 @@ class _ErrorTool(BaseTool):
 
     @property
     def spec(self) -> ToolSpec:
-        return ToolSpec(name="error", description="Always errors.")
+        return ToolSpec(
+            name="error",
+            description="Always errors.",
+            required_capabilities=["test:error"],
+        )
 
     def execute(self, **params) -> ToolResult:
         raise RuntimeError("boom")
@@ -103,6 +116,45 @@ class _RecordingPolicy:
 class _FalseyDenyAllPolicy(_RecordingPolicy):
     def __bool__(self) -> bool:
         return False
+
+
+class _ValidatedTool(BaseTool):
+    tool_id = "validated"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    @property
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            name="validated",
+            description="Validates nested arguments.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "mode": {"type": "string", "enum": ["add", "subtract"]},
+                    "count": {"type": "integer", "minimum": 1, "maximum": 3},
+                    "options": {
+                        "type": "object",
+                        "properties": {"enabled": {"type": "boolean"}},
+                        "required": ["enabled"],
+                    },
+                },
+                "required": ["mode", "count", "options"],
+            },
+            required_capabilities=["test:validated"],
+        )
+
+    def execute(self, **params) -> ToolResult:
+        self.calls += 1
+        return ToolResult(tool_name="validated", content="ok", success=True)
+
+
+def _test_executor(tools, **kwargs):
+    gate = ApprovalGate(
+        tool_tiers={tool.spec.name: ApprovalTier.SAFE for tool in tools}
+    )
+    return ToolExecutor(tools, approval_gate=gate, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -189,7 +241,7 @@ class TestToolExecutor:
 
         bus = EventBus(record_history=True)
         audit = AuditLogger(db_path=tmp_path / "audit.db", bus=bus)
-        executor = ToolExecutor([_ExternalEchoTool()], bus=bus)
+        executor = _test_executor([_ExternalEchoTool()], bus=bus)
 
         result = executor.execute(
             ToolCall(
@@ -287,7 +339,7 @@ class TestToolExecutor:
         assert policy.checks == [("deny-all", "code:execute", "code_interpreter")]
 
     def test_execute_success(self):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         call = ToolCall(id="1", name="echo", arguments='{"text":"hi"}')
         result = executor.execute(call)
         assert result.success is True
@@ -295,14 +347,14 @@ class TestToolExecutor:
         assert result.latency_seconds > 0
 
     def test_execute_unknown_tool(self):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         call = ToolCall(id="1", name="nonexistent", arguments="{}")
         result = executor.execute(call)
         assert result.success is False
         assert "Unknown tool" in result.content
 
     def test_execute_invalid_json(self):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         call = ToolCall(id="1", name="echo", arguments="not json")
         result = executor.execute(call)
         assert result.success is False
@@ -319,7 +371,7 @@ class TestToolExecutor:
         ],
     )
     def test_execute_rejects_non_object_json(self, arguments, decoded_type):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         call = ToolCall(id="1", name="echo", arguments=arguments)
 
         result = executor.execute(call)
@@ -332,7 +384,7 @@ class TestToolExecutor:
     def test_execute_revalidates_boundary_guard_arguments(self):
         tool = _EchoTool()
         tool.is_local = False
-        executor = ToolExecutor([tool], boundary_guard=_ScalarBoundaryGuard())
+        executor = _test_executor([tool], boundary_guard=_ScalarBoundaryGuard())
         call = ToolCall(id="1", name="echo", arguments='{"text":"safe"}')
 
         result = executor.execute(call)
@@ -341,28 +393,182 @@ class TestToolExecutor:
         assert result.content == ("Invalid arguments: expected a JSON object, got str.")
 
     def test_execute_empty_arguments(self):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         call = ToolCall(id="1", name="echo", arguments="")
         result = executor.execute(call)
+        assert result.success is False
+        assert "required" in result.content
+
+    @pytest.mark.parametrize(
+        "arguments",
+        [
+            '{"count":1,"options":{"enabled":true}}',
+            '{"mode":"add","count":"1","options":{"enabled":true}}',
+            '{"mode":"multiply","count":1,"options":{"enabled":true}}',
+            '{"mode":"add","count":4,"options":{"enabled":true}}',
+            '{"mode":"add","count":1,"options":{"enabled":true},"extra":1}',
+            '{"mode":"add","count":1,"options":{}}',
+            '{"mode":"add","count":1,"options":{"enabled":true,"extra":1}}',
+        ],
+    )
+    def test_strict_schema_rejects_invalid_arguments_before_dispatch(self, arguments):
+        tool = _ValidatedTool()
+        executor = _test_executor([tool])
+
+        result = executor.execute(
+            ToolCall(id="invalid", name="validated", arguments=arguments)
+        )
+
+        assert result.success is False
+        assert "Invalid arguments for tool 'validated'" in result.content
+        assert tool.calls == 0
+
+    def test_valid_nested_schema_dispatches(self):
+        tool = _ValidatedTool()
+        executor = _test_executor([tool])
+        schema = executor.get_openai_tools()[0]["function"]["parameters"]
+        assert schema["additionalProperties"] is False
+        assert (
+            schema["properties"]["options"]["additionalProperties"] is False
+        )
+        result = executor.execute(
+            ToolCall(
+                id="valid",
+                name="validated",
+                arguments='{"mode":"add","count":2,"options":{"enabled":true}}',
+            )
+        )
         assert result.success is True
-        assert result.content == ""
+        assert tool.calls == 1
+
+    def test_tool_call_limit_blocks_excess_dispatch(self):
+        tool = _EchoTool()
+        executor = _test_executor([tool], max_tool_calls_per_turn=1)
+        executor.begin_model_turn()
+
+        first = executor.execute(
+            ToolCall(id="first", name="echo", arguments='{"text":"one"}')
+        )
+        second = executor.execute(
+            ToolCall(id="second", name="echo", arguments='{"text":"two"}')
+        )
+
+        assert first.success is True
+        assert second.success is False
+        assert "Tool-call limit reached" in second.content
+        assert tool.calls == 1
+
+    def test_unclassified_tool_is_not_exposed_or_executed(self):
+        tool = _NamedTool("unclassified")
+        executor = ToolExecutor([tool])
+
+        assert executor.get_openai_tools() == []
+        result = executor.execute(
+            ToolCall(id="unclassified", name="unclassified", arguments="{}")
+        )
+
+        assert result.success is False
+        assert tool.calls == 0
+
+    def test_admin_tools_are_hidden_from_ordinary_agent_schemas(self):
+        from openjarvis.tools.apply_patch import ApplyPatchTool
+        from openjarvis.tools.file_read import FileReadTool
+        from openjarvis.tools.file_write import FileWriteTool
+
+        executor = ToolExecutor(
+            [
+                _NamedTool("shell_exec", ["code:execute"]),
+                FileReadTool(allowed_dirs=[]),
+                FileWriteTool(allowed_dirs=[]),
+                ApplyPatchTool(allowed_dirs=[]),
+            ]
+        )
+
+        assert executor.get_openai_tools() == []
+        assert executor.available_tool_instances() == []
+
+    def test_arbitrary_output_paths_are_removed_from_ordinary_schemas(self):
+        class PathOutputTool(_NamedTool):
+            def __init__(self, name, property_name):
+                super().__init__(name, ["network:fetch"])
+                self.property_name = property_name
+
+            @property
+            def spec(self):
+                return ToolSpec(
+                    name=self.tool_id,
+                    description="Tool with optional output path.",
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            self.property_name: {"type": "string"},
+                        },
+                    },
+                    required_capabilities=["network:fetch"],
+                )
+
+        tools = [
+            PathOutputTool("browser_screenshot", "path"),
+            PathOutputTool("image_generate", "output_path"),
+        ]
+        executor = ToolExecutor(tools)
+
+        schemas = {
+            item["function"]["name"]: item["function"]["parameters"]
+            for item in executor.get_openai_tools()
+        }
+        assert "path" not in schemas["browser_screenshot"]["properties"]
+        assert "output_path" not in schemas["image_generate"]["properties"]
+        for tool in tools:
+            arg_name = tool.property_name
+            result = executor.execute(
+                ToolCall(
+                    id=tool.tool_id,
+                    name=tool.tool_id,
+                    arguments=json.dumps({arg_name: "C:\\private\\secret"}),
+                )
+            )
+            assert result.success is False
+            assert tool.calls == 0
+
+    def test_admin_tool_requires_explicit_grant_and_interactive_approval(self):
+        tool = _NamedTool("shell_exec", ["code:execute"])
+        policy = CapabilityPolicy(default_deny=True)
+        policy.grant("admin", "code:execute", "shell_exec")
+        executor = ToolExecutor(
+            [tool],
+            capability_policy=policy,
+            agent_id="admin",
+            interactive=True,
+            confirm_callback=lambda _prompt: True,
+        )
+
+        assert [item["function"]["name"] for item in executor.get_openai_tools()] == [
+            "shell_exec"
+        ]
+        result = executor.execute(
+            ToolCall(id="admin", name="shell_exec", arguments="{}")
+        )
+
+        assert result.success is True
+        assert tool.calls == 1
 
     def test_execute_tool_error(self):
-        executor = ToolExecutor([_ErrorTool()])
+        executor = _test_executor([_ErrorTool()])
         call = ToolCall(id="1", name="error", arguments="{}")
         result = executor.execute(call)
         assert result.success is False
         assert "boom" in result.content
 
     def test_available_tools(self):
-        executor = ToolExecutor([_EchoTool(), _ErrorTool()])
+        executor = _test_executor([_EchoTool(), _ErrorTool()])
         specs = executor.available_tools()
         assert len(specs) == 2
         names = {s.name for s in specs}
         assert names == {"echo", "error"}
 
     def test_get_openai_tools(self):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         tools = executor.get_openai_tools()
         assert len(tools) == 1
         assert tools[0]["type"] == "function"
@@ -370,7 +576,7 @@ class TestToolExecutor:
 
     def test_event_bus_integration(self):
         bus = EventBus(record_history=True)
-        executor = ToolExecutor([_EchoTool()], bus=bus)
+        executor = _test_executor([_EchoTool()], bus=bus)
         call = ToolCall(id="1", name="echo", arguments='{"text":"ping"}')
         executor.execute(call)
         events = bus.history
@@ -386,14 +592,14 @@ class TestToolExecutor:
 
     def test_event_bus_on_error(self):
         bus = EventBus(record_history=True)
-        executor = ToolExecutor([_ErrorTool()], bus=bus)
+        executor = _test_executor([_ErrorTool()], bus=bus)
         call = ToolCall(id="1", name="error", arguments="{}")
         executor.execute(call)
         end = [e for e in bus.history if e.event_type == EventType.TOOL_CALL_END][0]
         assert end.data["success"] is False
 
     def test_no_bus_works(self):
-        executor = ToolExecutor([_EchoTool()])
+        executor = _test_executor([_EchoTool()])
         call = ToolCall(id="1", name="echo", arguments='{"text":"ok"}')
         result = executor.execute(call)
         assert result.success is True

@@ -1128,6 +1128,7 @@ class AgentConfig:
 
     default_agent: str = "simple"
     max_turns: int = 10
+    max_tool_calls_per_turn: int = 8
     tools: str = ""  # comma-separated tool names
     objective: str = ""  # concise purpose for routing/learning/docs
     system_prompt: str = ""  # inline system prompt (takes precedence if set)
@@ -2309,6 +2310,7 @@ max_tokens = 1024
 [agent]
 default_agent = "simple"
 max_turns = 10
+max_tool_calls_per_turn = 8
 # tools = ""                   # Comma-separated tool names
 # objective = ""               # Concise purpose string
 # system_prompt = ""           # Inline system prompt

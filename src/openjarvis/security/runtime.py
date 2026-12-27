@@ -62,6 +62,7 @@ def wire_agent_security(
     capability_policy: Any = None,
     rate_limiter: Any = None,
     agent_id: str = "",
+    max_tool_calls_per_turn: int | None = None,
     overwrite: bool = True,
     synchronize_runtime_cache: bool = False,
 ) -> None:
@@ -110,6 +111,10 @@ def wire_agent_security(
     executor = getattr(agent, "_executor", None)
     if executor is None:
         return
+    if max_tool_calls_per_turn is not None:
+        set_limit = getattr(executor, "set_max_tool_calls_per_turn", None)
+        if callable(set_limit):
+            set_limit(max_tool_calls_per_turn)
     if bus is not None:
         executor._bus = bus
     if capability_policy is not None and (
