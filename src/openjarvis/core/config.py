@@ -1627,8 +1627,8 @@ class SpeechConfig:
     # back to a different backend that backend's own default voice is used.
     # Kokoro IDs: bm_george / bm_lewis (British male), bf_emma / bf_isabella
     # (British female), af_* / am_* (American).
-    tts_backend: str = "kokoro"  # "kokoro", "openai_tts", "cartesia", "elevenlabs"
-    voice_id: str = "bm_george"
+    tts_backend: str = "piper"  # "piper", "kokoro"
+    voice_id: str = "p304"      # Great Britain VCTK speaker p304
     voice_speed: float = 1.0
 
 

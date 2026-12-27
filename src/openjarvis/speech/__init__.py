@@ -15,7 +15,7 @@ for _mod in ("faster_whisper",):
         logger.debug("Optional STT backend %s not loaded: %s", _mod, _exc)
 
 # Local-only TTS backends — cloud backends (cartesia, elevenlabs, openai_tts) removed.
-for _mod in ("kokoro_tts",):
+for _mod in ("piper_tts", "kokoro_tts"):
     try:
         importlib.import_module(f".{_mod}", __name__)
     except ImportError as _exc:

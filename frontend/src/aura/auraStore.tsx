@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { apiFetch, transcribeAudio } from '../lib/api';
+import { apiFetch, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import {
   INITIAL_MESSAGES,
   SAMPLE_AUDIT_ENTRIES,
@@ -143,6 +143,9 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const ttsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ttsUrlRef = useRef<string | null>(null);
+  const ttsAbortRef = useRef<AbortController | null>(null);
   const manualCancelRef = useRef(false);
   const conversationActiveRef = useRef(false);
   const continuousRef = useRef(true);
@@ -263,14 +266,41 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     }
   }, [clearVad]);
 
-  useEffect(() => () => {
-    stopMedia(true);
+  const stopSpeechAudio = useCallback(() => {
+    try {
+      ttsAbortRef.current?.abort();
+    } catch {
+      // ignore
+    }
+    ttsAbortRef.current = null;
+    if (ttsAudioRef.current) {
+      try {
+        ttsAudioRef.current.pause();
+        ttsAudioRef.current.src = '';
+      } catch {
+        // ignore
+      }
+      ttsAudioRef.current = null;
+    }
+    if (ttsUrlRef.current) {
+      try {
+        URL.revokeObjectURL(ttsUrlRef.current);
+      } catch {
+        // ignore
+      }
+      ttsUrlRef.current = null;
+    }
     try {
       window.speechSynthesis?.cancel();
     } catch {
       // ignore
     }
-  }, [stopMedia]);
+  }, []);
+
+  useEffect(() => () => {
+    stopMedia(true);
+    stopSpeechAudio();
+  }, [stopMedia, stopSpeechAudio]);
 
   const scheduleAutoResume = useCallback(() => {
     if (resumeTimerRef.current !== null) {
@@ -287,17 +317,9 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
     }, 350);
   }, []);
 
-  const speakText = useCallback((rawText: string) => {
+  const speakWithOsFallback = useCallback((clean: string) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      scheduleAutoResume();
-      return;
-    }
-    const clean = rawText
-      .replace(/[`*_#>-]+/g, ' ')
-      .replace(/·/g, ', ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!clean) {
+      setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
       scheduleAutoResume();
       return;
     }
@@ -305,7 +327,6 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       const synth = window.speechSynthesis;
       synth.cancel();
       const utter = new SpeechSynthesisUtterance(clean);
-      // Prefer the cleanest on-device English OS voice (100% offline/local).
       const voices = synth.getVoices();
       const localEnVoices = voices.filter((v) => v.localService && v.lang.toLowerCase().startsWith('en'));
       const preferred =
@@ -329,6 +350,46 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       scheduleAutoResume();
     }
   }, [scheduleAutoResume]);
+
+  const speakText = useCallback((rawText: string) => {
+    const clean = rawText
+      .replace(/[`*_#>-]+/g, ' ')
+      .replace(/·/g, ', ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) {
+      scheduleAutoResume();
+      return;
+    }
+    stopSpeechAudio();
+    const ctrl = new AbortController();
+    ttsAbortRef.current = ctrl;
+    setVoiceState('speaking');
+    // Prefer local CPU Piper VCTK Great Britain p304 via /v1/speech/synthesize.
+    synthesizeSpeech(clean, { voiceId: 'p304', signal: ctrl.signal })
+      .then((blob) => {
+        if (ctrl.signal.aborted || mutedRef.current) return;
+        const url = URL.createObjectURL(blob);
+        ttsUrlRef.current = url;
+        const audio = new Audio(url);
+        ttsAudioRef.current = audio;
+        const done = () => {
+          stopSpeechAudio();
+          setVoiceState((prev) => (prev === 'speaking' ? 'idle' : prev));
+          scheduleAutoResume();
+        };
+        audio.onended = done;
+        audio.onerror = done;
+        void audio.play().catch(() => {
+          stopSpeechAudio();
+          speakWithOsFallback(clean);
+        });
+      })
+      .catch(() => {
+        if (ctrl.signal.aborted) return;
+        speakWithOsFallback(clean);
+      });
+  }, [scheduleAutoResume, speakWithOsFallback, stopSpeechAudio]);
 
   const requestApproval = useCallback((req: Omit<ApprovalRequest, 'id'>) => {
     setPendingApproval({ ...req, id: `apr-${Date.now()}` });
@@ -674,19 +735,19 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
       setVoiceFeedbackKind('idle');
     } else {
       stopMedia(true);
-      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+      stopSpeechAudio();
       setVoiceState('muted');
       setVoiceFeedback('Microphone muted · Capture stopped.');
       setVoiceFeedbackKind('warn');
     }
-  }, [stopMedia, voiceState]);
+  }, [stopMedia, stopSpeechAudio, voiceState]);
 
   const interruptSpeaking = useCallback(() => {
     if (resumeTimerRef.current !== null) {
       window.clearTimeout(resumeTimerRef.current);
       resumeTimerRef.current = null;
     }
-    try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+    stopSpeechAudio();
     if (voiceState === 'speaking') {
       setVoiceState('idle');
       setVoiceFeedback('Response interrupted · Ready to assist.');
@@ -695,7 +756,7 @@ export function AuraProvider({ children }: { children: React.ReactNode }) {
         prev.map((m, i) => (i === prev.length - 1 && m.role === 'assistant' ? { ...m, interrupted: true } : m)),
       );
     }
-  }, [voiceState]);
+  }, [stopSpeechAudio, voiceState]);
 
   const startListening = useCallback(async () => {
     if (mutedRef.current) return;

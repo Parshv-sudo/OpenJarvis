@@ -16,9 +16,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TTS_BACKEND_ORDER = ("kokoro",)
+TTS_BACKEND_ORDER = ("piper", "kokoro")
 
 BACKEND_DEFAULT_VOICE = {
+    "piper": "p304",        # Great Britain VCTK speaker p304
     "kokoro": "bm_george",  # British male
 }
 
@@ -65,8 +66,8 @@ def voice_preferences(config: "JarvisConfig") -> tuple[str, str, float]:
     """Resolve ``(tts_backend, voice_id, speed)`` from *config*."""
     speech = getattr(config, "speech", None)
     return (
-        getattr(speech, "tts_backend", "kokoro") or "kokoro",
-        getattr(speech, "voice_id", "") or "",
+        getattr(speech, "tts_backend", "piper") or "piper",
+        getattr(speech, "voice_id", "p304") or "p304",
         float(getattr(speech, "voice_speed", 1.0)),
     )
 
